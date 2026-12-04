@@ -124,7 +124,9 @@ the scraper makes itself (a worldwide search page, a posting's details) waits 30
 then 60s before its retries, or the `Retry-After` the board sends, up to 2 minutes. A worldwide
 search never starts a request it could not finish before its deadline: when waiting leaves
 too little time, it stops there, keeps the pages it has, and counts as throttled. JobSpy
-retries its own searches and then gives up by logging the 429 and returning what it has,
-so the scraper watches JobSpy's log for it. A search throttled either way is retried once
+gives up on a throttled search by logging the 429 and returning what it has (LinkedIn and
+Seek log it as an error, Indeed only at INFO, so JobSpy runs at INFO and the scraper passes
+on only its warnings and errors), so the scraper watches JobSpy's log for it. A search that
+runs past its deadline anyway keeps the worldwide pages it had. A search throttled either way is retried once
 at the end of the run, after `throttle_retry_pause_seconds` (120); one throttled again
 gets a warning saying its results are missing or partial.

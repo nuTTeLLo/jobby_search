@@ -124,7 +124,15 @@ def search_label(search):
 
 
 class SearchTimedOut(Exception):
-    """A board search ran past its deadline; the rest of that board is skipped."""
+    """A board search ran past its deadline; the rest of that board is skipped.
+
+    rows holds what the search had found by then (only a worldwide search reports
+    rows as it goes; a JobSpy search's are lost).
+    """
+
+    def __init__(self, message, rows=()):
+        super().__init__(message)
+        self.rows = list(rows)
 
 
 class Throttled(Exception):
@@ -266,16 +274,17 @@ def parse_linkedin_cards(html):
     return rows
 
 
-def search_linkedin_worldwide(cfg, search, warnings, deadline=None):
+def search_linkedin_worldwide(cfg, search, warnings, deadline=None, rows=None):
     """A remote LinkedIn search across every country.
 
     Asks LinkedIn directly because this needs its geoId, which JobSpy cannot send.
     deadline is the latest a request may start. Raises Throttled if LinkedIn keeps
     refusing a page, or if waiting it out leaves no time before deadline for the next
-    one; the rows so far go with it.
+    one; the rows so far go with it. Rows are added to rows as each page arrives, so a
+    caller that gives up on the search can still use them.
     """
     wanted = cfg.get("worldwide_results_per_search", cfg.get("results_per_search", 100))
-    rows = []
+    rows = [] if rows is None else rows
     for start in range(0, wanted, LINKEDIN_PAGE_SIZE):
         if start:
             time.sleep(random.uniform(3.0, 6.0))
@@ -305,7 +314,7 @@ def search_linkedin_worldwide(cfg, search, warnings, deadline=None):
         page = parse_linkedin_cards(body) if body else []
         if not page:
             break
-        rows += page
+        rows.extend(page)
     return rows[:wanted]
 
 
@@ -334,7 +343,9 @@ def search_jobspy(cfg, site, search):
         hours_old=hours,
         results_wanted=cfg.get("results_per_search", 100),
         country_indeed=cfg.get("country_indeed", "australia"),
-        verbose=1,  # JobSpy's own warnings and errors, e.g. a board's HTTP 403
+        # INFO, so ThrottleWatch sees Indeed's 429, which JobSpy logs at INFO. The
+        # watch passes on only warnings and errors, as verbose=1 would, e.g. a 403.
+        verbose=2,
     )
     if frame is None or frame.empty:
         return []
@@ -342,7 +353,13 @@ def search_jobspy(cfg, site, search):
 
 
 # 429 as a number on its own, not inside a posting id in a logged URL.
-HTTP_429_RE = re.compile(r"(?<!\d)429(?!\d)")
+# How each board's JobSpy scraper words a 429: LinkedIn's search ("429 Response") and
+# its retries ("too many 429 error responses"), Indeed ("status code: 429") and
+# Seek's requests error ("429 Client Error: Too Many Requests").
+THROTTLE_LOG_RE = re.compile(
+    r"\b429 (response|client error)\b|status code:? 429\b|too many 429\b|too many requests",
+    re.I,
+)
 
 
 class ThrottleWatch(logging.Filter):
@@ -352,8 +369,10 @@ class ThrottleWatch(logging.Filter):
     one at a time, so a 429 there belongs to that search; it cannot match on the
     search's thread, since JobSpy scrapes on threads of its own.
 
-    A filter that lets every record through, not a handler: JobSpy only sets up its
-    logger's console output while the logger has no handlers.
+    JobSpy runs at INFO (see search_jobspy) because Indeed logs its 429 there, so the
+    watch reads every record and passes on only warnings and errors, as JobSpy's
+    verbose=1 would. A filter, not a handler: JobSpy only sets up its logger's
+    console output while the logger has no handlers.
     """
 
     def __init__(self):
@@ -361,9 +380,9 @@ class ThrottleWatch(logging.Filter):
         self.throttled = False
 
     def filter(self, record):
-        if record.levelno >= logging.ERROR and HTTP_429_RE.search(record.getMessage()):
+        if THROTTLE_LOG_RE.search(record.getMessage()):
             self.throttled = True
-        return True
+        return record.levelno >= logging.WARNING
 
 
 def search_board(cfg, site, search, warnings):
@@ -382,15 +401,17 @@ def search_board(cfg, site, search, warnings):
     # finishes, so an abandoned search cannot add to them later.
     outcome = {}
     search_warnings = []
+    partial = []
 
     timeout = cfg.get("search_timeout_seconds", DEFAULT_SEARCH_TIMEOUT)
-    deadline = time.monotonic() + timeout - DEADLINE_MARGIN
+    # Half a short budget at most, so a configured one under the margin still runs.
+    deadline = time.monotonic() + timeout - min(DEADLINE_MARGIN, timeout / 2)
 
     def run():
         try:
             if search.scope == SCOPE_WORLDWIDE:
                 outcome["rows"] = search_linkedin_worldwide(
-                    cfg, search, search_warnings, deadline=deadline
+                    cfg, search, search_warnings, deadline=deadline, rows=partial
                 )
             else:
                 outcome["rows"] = search_jobspy(cfg, site, search)
@@ -410,7 +431,10 @@ def search_board(cfg, site, search, warnings):
     finally:
         logger.removeFilter(watch)
     if worker.is_alive():
-        raise SearchTimedOut("%s ran past %ds" % (label, timeout))
+        # A socket timeout bounds each read, not a whole response, so a slow one can
+        # still run past the deadline; the pages already in are kept.
+        wanted = cfg.get("worldwide_results_per_search", cfg.get("results_per_search", 100))
+        raise SearchTimedOut("%s ran past %ds" % (label, timeout), list(partial)[:wanted])
 
     warnings.extend(search_warnings)
     if "error" in outcome:
@@ -858,14 +882,25 @@ def main():
                 continue
             candidates[(site, posting_id)] = result
 
-    def run_search(site, search):
-        """One search, its results collected. Returns whether the board throttled it."""
+    def record(site, search, results):
         label = search_label(search)
-        results, throttled = search_board(cfg, site, search, warnings)
         counts[(site, label)] = max(len(results), counts.get((site, label), 0))
         if args.verbose:
             print("  %s '%s' -> %d" % (site, label, len(results)), file=sys.stderr)
         collect(site, search, results)
+
+    def run_search(site, search):
+        """One search, its results collected. Returns whether the board throttled it.
+
+        A search that runs past its deadline raises SearchTimedOut, after collecting
+        whatever it had found.
+        """
+        try:
+            results, throttled = search_board(cfg, site, search, warnings)
+        except SearchTimedOut as exc:
+            record(site, search, exc.rows)
+            raise
+        record(site, search, results)
         return throttled
 
     # A search a board throttles (HTTP 429) gets one more try at the end of the run,

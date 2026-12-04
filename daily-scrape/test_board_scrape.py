@@ -221,7 +221,7 @@ class SearchDeadline(unittest.TestCase):
         release = threading.Event()
         self.addCleanup(release.set)
 
-        def stuck(cfg, search, warnings, deadline=None):
+        def stuck(cfg, search, warnings, **kwargs):
             release.wait(5)
             warnings.append("too late")
             return []
@@ -234,8 +234,46 @@ class SearchDeadline(unittest.TestCase):
                 )
         self.assertEqual(warnings, [])
 
+    def test_a_timed_out_search_keeps_the_pages_it_had(self):
+        # A slow response: the socket timeout bounds each read, not the whole response.
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def slow_second_page(cfg, search, warnings, rows=None, **kwargs):
+            rows.extend([{"id": "li-1"}, {"id": "li-2"}])
+            release.wait(5)
+            return rows
+
+        with mock.patch.object(scrape, "search_linkedin_worldwide", slow_second_page):
+            with self.assertRaises(scrape.SearchTimedOut) as caught:
+                scrape.search_board({"search_timeout_seconds": 0.05}, "linkedin", self.SEARCH, [])
+        self.assertEqual(caught.exception.rows, [{"id": "li-1"}, {"id": "li-2"}])
+
+    def test_a_short_budget_still_gets_a_deadline_ahead(self):
+        seen = {}
+
+        def note_deadline(cfg, search, warnings, deadline=None, **kwargs):
+            seen["left"] = deadline - scrape.time.monotonic()
+            return []
+
+        with mock.patch.object(scrape, "search_linkedin_worldwide", note_deadline):
+            scrape.search_board({"search_timeout_seconds": 20}, "linkedin", self.SEARCH, [])
+        self.assertGreater(seen["left"], 9)
+        self.assertLessEqual(seen["left"], 10)
+
+    def test_the_default_budget_keeps_the_full_margin(self):
+        seen = {}
+
+        def note_deadline(cfg, search, warnings, deadline=None, **kwargs):
+            seen["left"] = deadline - scrape.time.monotonic()
+            return []
+
+        with mock.patch.object(scrape, "search_linkedin_worldwide", note_deadline):
+            scrape.search_board({}, "linkedin", self.SEARCH, [])
+        self.assertAlmostEqual(seen["left"], 300 - scrape.DEADLINE_MARGIN, delta=1)
+
     def test_warnings_from_a_finished_search_are_kept(self):
-        def finished(cfg, search, warnings, deadline=None):
+        def finished(cfg, search, warnings, **kwargs):
             warnings.append("page failed")
             return [{"id": "li-1"}]
 
@@ -252,11 +290,12 @@ class SearchThrottling(unittest.TestCase):
     WORLDWIDE = scrape.Search("Elixir", "Elixir Phoenix", scrape.SCOPE_WORLDWIDE)
 
     def setUp(self):
-        # Silence JobSpy's logger for these tests, as JobSpy itself would set it up.
-        for name in ("JobSpy:LinkedIn", "JobSpy:Seek"):
+        # JobSpy's loggers as scrape_jobs(verbose=2) leaves them, silenced for the tests.
+        for name in ("JobSpy:LinkedIn", "JobSpy:Seek", "JobSpy:Indeed"):
             logger = logging.getLogger(name)
             logger.addHandler(logging.NullHandler())
             logger.propagate = False
+            logger.setLevel(logging.INFO)
 
     def test_a_429_logged_by_jobspy_marks_the_search_throttled(self):
         def blocked(cfg, site, search):
@@ -269,6 +308,38 @@ class SearchThrottling(unittest.TestCase):
             rows, throttled = scrape.search_board({}, "linkedin", self.LOCAL, [])
         self.assertEqual(rows, [{"id": "li-1"}])
         self.assertTrue(throttled)
+
+    def test_indeeds_info_level_429_marks_the_search_throttled(self):
+        def blocked(cfg, site, search):
+            logging.getLogger("JobSpy:Indeed").info(
+                "responded with status code: 429 (submit GitHub issue if this appears to be a bug)"
+            )
+            return []
+
+        search = scrape.Search("Data Engineer", "Data Engineer", scrape.SCOPE_LOCAL)
+        with mock.patch.object(scrape, "search_jobspy", blocked):
+            _, throttled = scrape.search_board({}, "indeed", search, [])
+        self.assertTrue(throttled)
+
+    def test_seeks_requests_429_marks_the_search_throttled(self):
+        def blocked(cfg, site, search):
+            logging.getLogger("JobSpy:Seek").error(
+                "Seek: error fetching search page 1 - 429 Client Error: None for url: https://au.seek.com"
+            )
+            return []
+
+        search = scrape.Search("Data Engineer", "Data Engineer", scrape.SCOPE_LOCAL)
+        with mock.patch.object(scrape, "search_jobspy", blocked):
+            _, throttled = scrape.search_board({}, "seek", search, [])
+        self.assertTrue(throttled)
+
+    def test_info_records_are_held_back_and_warnings_passed_on(self):
+        watch = scrape.ThrottleWatch()
+        info = logging.LogRecord("JobSpy:Indeed", logging.INFO, "", 0, "search page: 1 / 4", None, None)
+        warning = logging.LogRecord("JobSpy:Indeed", logging.WARNING, "", 0, "odd location", None, None)
+        self.assertFalse(watch.filter(info))
+        self.assertTrue(watch.filter(warning))
+        self.assertFalse(watch.throttled)
 
     def test_other_jobspy_errors_are_not_throttling(self):
         def broken(cfg, site, search):
@@ -318,7 +389,7 @@ class SearchThrottling(unittest.TestCase):
         self.assertEqual(logging.getLogger("JobSpy:LinkedIn").filters, [])
 
     def test_a_throttled_worldwide_search_keeps_its_rows(self):
-        def throttled(cfg, search, warnings, deadline=None):
+        def throttled(cfg, search, warnings, **kwargs):
             exc = scrape.Throttled("linkedin failed: HTTP 429")
             exc.rows = [{"id": "li-1"}]
             raise exc
