@@ -1,7 +1,16 @@
 """Run with the repo's venv: ../.venv/bin/python -m unittest test_board_scrape"""
 
+import contextlib
+import email.message
 import http.client
+import io
+import json
+import logging
+import os
 import re
+import sys
+import tempfile
+import urllib.error
 import threading
 import unittest
 from unittest import mock
@@ -90,6 +99,24 @@ class WorldwideSearch(unittest.TestCase):
         self.assertEqual(len(rows), 15)
         self.assertEqual(fetch.call_count, 2)
 
+    def test_worldwide_results_per_search_overrides_results_per_search(self):
+        page = "".join(card(i) for i in range(10))
+        with mock.patch.object(scrape, "request_with_retry", return_value=page) as fetch:
+            rows = scrape.search_linkedin_worldwide(
+                {"hours_old": 24, "results_per_search": 100, "worldwide_results_per_search": 20},
+                self.SEARCH,
+                [],
+            )
+        self.assertEqual(len(rows), 20)
+        self.assertEqual(fetch.call_count, 2)
+
+    def test_a_throttled_page_raises_with_the_rows_so_far(self):
+        pages = [card(1) + card(2), scrape.Throttled("linkedin failed: HTTP 429")]
+        with mock.patch.object(scrape, "request_with_retry", side_effect=pages):
+            with self.assertRaises(scrape.Throttled) as caught:
+                scrape.search_linkedin_worldwide({"hours_old": 24}, self.SEARCH, [])
+        self.assertEqual([row["id"] for row in caught.exception.rows], ["li-1", "li-2"])
+
     def test_a_short_page_does_not_end_the_search(self):
         pages = [card(1) + card(2), card(3), ""]
         with mock.patch.object(scrape, "request_with_retry", side_effect=pages):
@@ -124,9 +151,91 @@ class SearchDeadline(unittest.TestCase):
 
         warnings = []
         with mock.patch.object(scrape, "search_linkedin_worldwide", finished):
-            rows = scrape.search_board({}, "linkedin", self.SEARCH, warnings)
+            rows, throttled = scrape.search_board({}, "linkedin", self.SEARCH, warnings)
         self.assertEqual(rows, [{"id": "li-1"}])
+        self.assertFalse(throttled)
         self.assertEqual(warnings, ["page failed"])
+
+
+class SearchThrottling(unittest.TestCase):
+    LOCAL = scrape.Search("Elixir", "Elixir", scrape.SCOPE_LOCAL)
+    WORLDWIDE = scrape.Search("Elixir", "Elixir Phoenix", scrape.SCOPE_WORLDWIDE)
+
+    def setUp(self):
+        # Silence JobSpy's logger for these tests, as JobSpy itself would set it up.
+        logger = logging.getLogger("JobSpy:LinkedIn")
+        logger.addHandler(logging.NullHandler())
+        logger.propagate = False
+
+    def test_a_429_logged_by_jobspy_marks_the_search_throttled(self):
+        def blocked(cfg, site, search):
+            logging.getLogger("JobSpy:LinkedIn").error(
+                "LinkedIn: Max retries exceeded (Caused by ResponseError('too many 429 error responses'))"
+            )
+            return [{"id": "li-1"}]
+
+        with mock.patch.object(scrape, "search_jobspy", blocked):
+            rows, throttled = scrape.search_board({}, "linkedin", self.LOCAL, [])
+        self.assertEqual(rows, [{"id": "li-1"}])
+        self.assertTrue(throttled)
+
+    def test_other_jobspy_errors_are_not_throttling(self):
+        def broken(cfg, site, search):
+            logging.getLogger("JobSpy:LinkedIn").error("LinkedIn response status code 500")
+            return []
+
+        with mock.patch.object(scrape, "search_jobspy", broken):
+            _, throttled = scrape.search_board({}, "linkedin", self.LOCAL, [])
+        self.assertFalse(throttled)
+
+    def test_429_inside_a_posting_id_is_not_throttling(self):
+        def broken(cfg, site, search):
+            logging.getLogger("JobSpy:LinkedIn").error("LinkedIn: timed out on /jobs/view/4429012")
+            return []
+
+        with mock.patch.object(scrape, "search_jobspy", broken):
+            _, throttled = scrape.search_board({}, "linkedin", self.LOCAL, [])
+        self.assertFalse(throttled)
+
+    def test_a_429_from_another_thread_is_not_counted(self):
+        # e.g. an earlier search abandoned at its deadline, still running
+        def other_thread_blocked(cfg, site, search):
+            stray = threading.Thread(
+                target=logging.getLogger("JobSpy:LinkedIn").error,
+                args=("429 Response - Blocked by LinkedIn",),
+            )
+            stray.start()
+            stray.join()
+            return []
+
+        with mock.patch.object(scrape, "search_jobspy", other_thread_blocked):
+            _, throttled = scrape.search_board({}, "linkedin", self.LOCAL, [])
+        self.assertFalse(throttled)
+
+    def test_the_watch_is_removed_after_the_search(self):
+        with mock.patch.object(scrape, "search_jobspy", return_value=[]):
+            scrape.search_board({}, "linkedin", self.LOCAL, [])
+        self.assertEqual(logging.getLogger("JobSpy:LinkedIn").filters, [])
+
+    def test_a_throttled_worldwide_search_keeps_its_rows(self):
+        def throttled(cfg, search, warnings):
+            exc = scrape.Throttled("linkedin failed: HTTP 429")
+            exc.rows = [{"id": "li-1"}]
+            raise exc
+
+        warnings = []
+        with mock.patch.object(scrape, "search_linkedin_worldwide", throttled):
+            rows, was_throttled = scrape.search_board({}, "linkedin", self.WORLDWIDE, warnings)
+        self.assertEqual(rows, [{"id": "li-1"}])
+        self.assertTrue(was_throttled)
+        self.assertEqual(warnings, [])
+
+
+def http_error(code, retry_after=None):
+    headers = email.message.Message()
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+    return urllib.error.HTTPError("url", code, "error", headers, None)
 
 
 class RequestWithRetry(unittest.TestCase):
@@ -135,6 +244,42 @@ class RequestWithRetry(unittest.TestCase):
         with mock.patch.object(scrape.time, "sleep"):
             with mock.patch.object(scrape, "http_request", side_effect=replies):
                 self.assertEqual(scrape.request_with_retry("url", "label", []), "body")
+
+    def test_a_429_waits_minutes_not_seconds(self):
+        replies = [http_error(429), http_error(429), "body"]
+        with mock.patch.object(scrape.time, "sleep") as sleep:
+            with mock.patch.object(scrape, "http_request", side_effect=replies):
+                self.assertEqual(scrape.request_with_retry("url", "label", []), "body")
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [30, 60])
+
+    def test_retry_after_is_honoured_up_to_the_cap(self):
+        replies = [http_error(429, "45"), http_error(429, "3600"), "body"]
+        with mock.patch.object(scrape.time, "sleep") as sleep:
+            with mock.patch.object(scrape, "http_request", side_effect=replies):
+                scrape.request_with_retry("url", "label", [])
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [45, 120])
+
+    def test_a_5xx_keeps_its_short_backoff(self):
+        replies = [http_error(503), "body"]
+        with mock.patch.object(scrape.time, "sleep") as sleep:
+            with mock.patch.object(scrape, "http_request", side_effect=replies):
+                scrape.request_with_retry("url", "label", [])
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [5])
+
+    def test_a_lasting_429_is_a_warning_by_default(self):
+        warnings = []
+        with mock.patch.object(scrape.time, "sleep"):
+            with mock.patch.object(scrape, "http_request", side_effect=[http_error(429)] * 3):
+                self.assertIsNone(scrape.request_with_retry("url", "label", warnings))
+        self.assertEqual(warnings, ["label failed: HTTP 429"])
+
+    def test_a_lasting_429_raises_when_asked(self):
+        warnings = []
+        with mock.patch.object(scrape.time, "sleep"):
+            with mock.patch.object(scrape, "http_request", side_effect=[http_error(429)] * 3):
+                with self.assertRaises(scrape.Throttled):
+                    scrape.request_with_retry("url", "label", warnings, raise_on_throttle=True)
+        self.assertEqual(warnings, [])
 
 
 class MatchesNiche(unittest.TestCase):
@@ -180,3 +325,69 @@ class FetchDetails(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ThrottledSearchRetry(unittest.TestCase):
+    """main() retries a throttled search once, at the end of the run."""
+
+    CONFIG = {
+        "sites": ["linkedin"],
+        "search_terms": ["Software Engineer", "Elixir"],
+        "location": "Melbourne",
+        "hours_old": 24,
+        "title_include": "(engineer|elixir)",
+        "title_exclude": "intern",
+        "throttle_retry_pause_seconds": 7,
+    }
+
+    def run_main(self, replies):
+        """main() in a dry run, with search_board answering from replies per keyword."""
+        calls = []
+
+        def search_board(cfg, site, search, warnings):
+            calls.append(search.keywords)
+            return replies[search.keywords].pop(0)
+
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+            json.dump(self.CONFIG, fh)
+        self.addCleanup(os.unlink, fh.name)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(scrape, "search_board", search_board), \
+                mock.patch.object(scrape.time, "sleep") as sleep, \
+                mock.patch.object(scrape, "within_window", return_value=True), \
+                mock.patch.object(scrape, "fetch_details", return_value=("external", "")), \
+                mock.patch.object(sys, "argv", ["board_scrape", "--config", fh.name, "--dry-run"]), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = scrape.main()
+        return code, calls, stdout.getvalue(), [c.args[0] for c in sleep.call_args_list]
+
+    def test_a_throttled_search_is_retried_after_the_others(self):
+        replies = {
+            "Software Engineer": [([{"id": "li-1", "title": "Software Engineer"}], False)],
+            "Elixir": [([], True), ([{"id": "li-2", "title": "Elixir Engineer"}], False)],
+        }
+        code, calls, out, sleeps = self.run_main(replies)
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, ["Software Engineer", "Elixir", "Elixir"])
+        self.assertIn(7, sleeps)
+        self.assertIn("Elixir Engineer", out)
+        self.assertNotIn("throttled", out)
+
+    def test_a_search_throttled_twice_is_reported(self):
+        replies = {
+            "Software Engineer": [([{"id": "li-1", "title": "Software Engineer"}], False)],
+            "Elixir": [([], True), ([], True)],
+        }
+        code, calls, out, _ = self.run_main(replies)
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, ["Software Engineer", "Elixir", "Elixir"])
+        self.assertIn("linkedin 'Elixir' was throttled (HTTP 429), and again on its retry", out)
+
+    def test_no_pause_without_throttling(self):
+        replies = {
+            "Software Engineer": [([{"id": "li-1", "title": "Software Engineer"}], False)],
+            "Elixir": [([], False)],
+        }
+        _, calls, _, sleeps = self.run_main(replies)
+        self.assertEqual(calls, ["Software Engineer", "Elixir"])
+        self.assertNotIn(7, sleeps)

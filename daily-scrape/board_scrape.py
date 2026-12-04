@@ -21,7 +21,9 @@ path, plus PyJWT to mint the tracker token; see the Dockerfile.
 
 import argparse
 import http.client
+import itertools
 import json
+import logging
 import os
 import random
 import re
@@ -65,6 +67,23 @@ APPLY_UNKNOWN = "unknown"
 # would block every board after it. Overridable with search_timeout_seconds.
 DEFAULT_SEARCH_TIMEOUT = 300
 
+# How long to wait before retrying a request a board refused with HTTP 429, when it
+# sends no usable Retry-After. LinkedIn's blocks last minutes, so a few seconds only
+# lands the retry inside the same block. Retry-After is honoured up to the cap.
+THROTTLE_WAITS = (30, 60)
+THROTTLE_WAIT_CAP = 120
+# A search a board throttled is retried once at the end of the run, after this pause.
+# Overridable with throttle_retry_pause_seconds.
+DEFAULT_THROTTLE_RETRY_PAUSE = 120
+
+# The loggers JobSpy reports a board's errors on. JobSpy gives up on a throttled
+# search by logging the 429 and returning what it has, so this is the only sign.
+JOBSPY_LOGGERS = {
+    "linkedin": "JobSpy:LinkedIn",
+    "seek": "JobSpy:Seek",
+    "indeed": "JobSpy:Indeed",
+}
+
 
 # Where a search looks. The remote and worldwide scopes are for niches too small to
 # find locally, and keep a posting only if it names the term (see matches_niche).
@@ -102,6 +121,10 @@ def search_label(search):
 
 class SearchTimedOut(Exception):
     """A board search ran past its deadline; the rest of that board is skipped."""
+
+
+class Throttled(Exception):
+    """A board kept answering HTTP 429 after request_with_retry's waits."""
 
 
 # --------------------------------------------------------------------------- config
@@ -165,15 +188,32 @@ def http_request(url, data=None, headers=None, timeout=25):
         return resp.read().decode("utf-8", errors="replace")
 
 
-def request_with_retry(url, label, warnings, **kwargs):
-    """Fetch, retrying transport errors and throttling. Returns the body or None."""
+def throttle_wait(exc, attempt):
+    """Seconds to wait before retrying a 429: Retry-After if it gives seconds, capped."""
+    retry_after = (exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
+    if retry_after.isdigit():
+        return min(int(retry_after), THROTTLE_WAIT_CAP)
+    return THROTTLE_WAITS[attempt]
+
+
+def request_with_retry(url, label, warnings, raise_on_throttle=False, **kwargs):
+    """Fetch, retrying transport errors and throttling. Returns the body or None.
+
+    With raise_on_throttle, a request still refused with HTTP 429 after the retries
+    raises Throttled instead of adding a warning, so the caller can retry it later.
+    """
     for attempt in range(3):
         try:
             return http_request(url, **kwargs)
         except urllib.error.HTTPError as exc:
-            if exc.code in (429, 500, 502, 503, 504) and attempt < 2:
+            if exc.code == 429 and attempt < 2:
+                time.sleep(throttle_wait(exc, attempt))
+                continue
+            if exc.code in (500, 502, 503, 504) and attempt < 2:
                 time.sleep(5 * (2**attempt))
                 continue
+            if exc.code == 429 and raise_on_throttle:
+                raise Throttled("%s failed: HTTP 429" % label) from exc
             # urllib will not follow a redirected POST, so a board moving its API shows
             # up here. Name the new address so the warning says what to change.
             location = exc.headers.get("Location") if 300 <= exc.code < 400 else None
@@ -218,8 +258,9 @@ def search_linkedin_worldwide(cfg, search, warnings):
     """A remote LinkedIn search across every country.
 
     Asks LinkedIn directly because this needs its geoId, which JobSpy cannot send.
+    Raises Throttled if LinkedIn keeps refusing a page; the rows so far go with it.
     """
-    wanted = cfg.get("results_per_search", 100)
+    wanted = cfg.get("worldwide_results_per_search", cfg.get("results_per_search", 100))
     rows = []
     for start in range(0, wanted, LINKEDIN_PAGE_SIZE):
         query = urllib.parse.urlencode({
@@ -229,12 +270,17 @@ def search_linkedin_worldwide(cfg, search, warnings):
             "f_TPR": "r%d" % (cfg["hours_old"] * 3600),
             "start": start,
         })
-        body = request_with_retry(
-            "%s?%s" % (LINKEDIN_SEARCH_URL, query),
-            "linkedin '%s'" % search_label(search),
-            warnings,
-            headers={"Accept": "text/html,application/xhtml+xml"},
-        )
+        try:
+            body = request_with_retry(
+                "%s?%s" % (LINKEDIN_SEARCH_URL, query),
+                "linkedin '%s'" % search_label(search),
+                warnings,
+                raise_on_throttle=True,
+                headers={"Accept": "text/html,application/xhtml+xml"},
+            )
+        except Throttled as exc:
+            exc.rows = rows[:wanted]
+            raise
         page = parse_linkedin_cards(body) if body else []
         if not page:
             break
@@ -275,12 +321,40 @@ def search_jobspy(cfg, site, search):
     return frame.astype(object).where(frame.notna(), None).to_dict(orient="records")
 
 
+_search_ids = itertools.count(1)
+# 429 as a number on its own, not inside a posting id in a logged URL.
+HTTP_429_RE = re.compile(r"(?<!\d)429(?!\d)")
+
+
+class ThrottleWatch(logging.Filter):
+    """Notices JobSpy logging a 429 from one thread: how it reports a throttled search.
+
+    A filter that lets every record through, not a handler: JobSpy only sets up its
+    logger's console output while the logger has no handlers.
+    """
+
+    def __init__(self, thread_name):
+        super().__init__()
+        self.thread_name = thread_name
+        self.throttled = False
+
+    def filter(self, record):
+        if (
+            record.levelno >= logging.ERROR
+            and record.threadName == self.thread_name
+            and HTTP_429_RE.search(record.getMessage())
+        ):
+            self.throttled = True
+        return True
+
+
 def search_board(cfg, site, search, warnings):
     """One search on one board, within the search deadline.
 
     Boards are searched one at a time so a board that errors or throttles costs
     only its own results, and so each gets its own date window (see search_jobspy).
-    Returns rows as dicts in JobSpy's shape.
+    Returns (rows as dicts in JobSpy's shape, whether the board throttled the search).
+    A throttled search's rows are whatever arrived before the board refused.
     """
     label = "%s '%s'" % (site, search_label(search))
 
@@ -297,13 +371,25 @@ def search_board(cfg, site, search, warnings):
                 outcome["rows"] = search_linkedin_worldwide(cfg, search, search_warnings)
             else:
                 outcome["rows"] = search_jobspy(cfg, site, search)
+        except Throttled as exc:
+            outcome["rows"] = getattr(exc, "rows", [])
+            outcome["throttled"] = True
         except Exception as exc:  # noqa: BLE001 - one board's failure must not end the run
             outcome["error"] = exc
 
     timeout = cfg.get("search_timeout_seconds", DEFAULT_SEARCH_TIMEOUT)
-    worker = threading.Thread(target=run, name="search-%s" % site, daemon=True)
-    worker.start()
-    worker.join(timeout)
+    # A unique thread name, so the watch ignores a search abandoned at its deadline
+    # that is still logging on its own thread.
+    name = "search-%s-%d" % (site, next(_search_ids))
+    worker = threading.Thread(target=run, name=name, daemon=True)
+    watch = ThrottleWatch(name)
+    logger = logging.getLogger(JOBSPY_LOGGERS.get(site, "JobSpy"))
+    logger.addFilter(watch)
+    try:
+        worker.start()
+        worker.join(timeout)
+    finally:
+        logger.removeFilter(watch)
     if worker.is_alive():
         raise SearchTimedOut("%s ran past %ds" % (label, timeout))
 
@@ -311,8 +397,8 @@ def search_board(cfg, site, search, warnings):
     if "error" in outcome:
         exc = outcome["error"]
         warnings.append("%s failed: %s: %s" % (label, type(exc).__name__, exc))
-        return []
-    return outcome["rows"]
+        return [], False
+    return outcome["rows"], outcome.get("throttled", False) or watch.throttled
 
 
 def html_to_text(html):
@@ -729,41 +815,72 @@ def main():
     counts = {}
     candidates = {}
     details = {}
+
+    def collect(site, search, results):
+        """Keep the results of one search that are worth posting, as candidates."""
+        for result in results:
+            posting_id = board_id(site, result.get("id") or "")
+            title = result.get("title") or ""
+            if not posting_id or not title or (site, posting_id) in candidates:
+                continue
+            if search.scope == SCOPE_LOCAL and not include_re.search(title):
+                continue
+            if exclude_re and exclude_re.search(title):
+                continue
+            if not within_window(str(result.get("date_posted") or ""), cfg["hours_old"]):
+                continue
+            # Last, because it can cost a request.
+            if search.scope != SCOPE_LOCAL and not matches_niche(
+                search.term,
+                title,
+                niche_role_re,
+                lambda: fetch_details(site, posting_id, result, warnings, details)[1],
+            ):
+                continue
+            candidates[(site, posting_id)] = result
+
+    def run_search(site, search):
+        """One search, its results collected. Returns whether the board throttled it."""
+        label = search_label(search)
+        results, throttled = search_board(cfg, site, search, warnings)
+        counts[(site, label)] = max(len(results), counts.get((site, label), 0))
+        if args.verbose:
+            print("  %s '%s' -> %d" % (site, label, len(results)), file=sys.stderr)
+        collect(site, search, results)
+        return throttled
+
+    # A search a board throttles (HTTP 429) gets one more try at the end of the run,
+    # by when the block has usually lifted.
+    throttled = []
     for site in cfg["sites"]:
         for search in planned_searches(cfg, site):
-            label = search_label(search)
             try:
-                results = search_board(cfg, site, search, warnings)
+                if run_search(site, search):
+                    throttled.append((site, search))
             except SearchTimedOut as exc:
                 warnings.append("%s; skipping %s's remaining searches." % (exc, site))
                 break
-            counts[(site, label)] = len(results)
-            if args.verbose:
-                print("  %s '%s' -> %d" % (site, label, len(results)), file=sys.stderr)
-
-            for result in results:
-                posting_id = board_id(site, result.get("id") or "")
-                title = result.get("title") or ""
-                if not posting_id or not title or (site, posting_id) in candidates:
-                    continue
-                if search.scope == SCOPE_LOCAL and not include_re.search(title):
-                    continue
-                if exclude_re and exclude_re.search(title):
-                    continue
-                if not within_window(str(result.get("date_posted") or ""), cfg["hours_old"]):
-                    continue
-                # Last, because it can cost a request.
-                if search.scope != SCOPE_LOCAL and not matches_niche(
-                    search.term,
-                    title,
-                    niche_role_re,
-                    lambda: fetch_details(site, posting_id, result, warnings, details)[1],
-                ):
-                    continue
-                candidates[(site, posting_id)] = result
-
             time.sleep(random.uniform(3.0, 6.0))
 
+    if throttled:
+        time.sleep(cfg.get("throttle_retry_pause_seconds", DEFAULT_THROTTLE_RETRY_PAUSE))
+    for site, search in throttled:
+        label = "%s '%s'" % (site, search_label(search))
+        try:
+            still_throttled = run_search(site, search)
+        except SearchTimedOut as exc:
+            warnings.append("%s on its retry after HTTP 429." % exc)
+            continue
+        if still_throttled:
+            warnings.append(
+                "%s was throttled (HTTP 429), and again on its retry at the end of the "
+                "run; its results are missing or partial." % label
+            )
+        else:
+            print("  %s was throttled; its retry got through." % label, file=sys.stderr)
+        time.sleep(random.uniform(3.0, 6.0))
+
+    for site in cfg["sites"]:
         if not any(count for (counted_site, _), count in counts.items() if counted_site == site):
             warnings.append(
                 "%s returned nothing for any term - it is likely throttling or its "
