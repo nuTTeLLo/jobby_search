@@ -20,9 +20,11 @@ path, plus PyJWT to mint the tracker token; see the Dockerfile.
 """
 
 import argparse
+import email.utils
 import http.client
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -33,7 +35,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import namedtuple
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 USER_AGENT = (
@@ -206,11 +208,19 @@ def http_request(url, data=None, headers=None, timeout=REQUEST_TIMEOUT):
 
 
 def throttle_wait(exc, attempt):
-    """Seconds to wait before retrying a 429: Retry-After if it gives seconds, capped."""
+    """Seconds to wait before retrying a 429: Retry-After, as seconds or an HTTP date,
+    capped; THROTTLE_WAITS when it is missing or unreadable."""
     retry_after = (exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
     if retry_after.isdigit():
         return min(int(retry_after), THROTTLE_WAIT_CAP)
-    return THROTTLE_WAITS[attempt]
+    try:
+        when = email.utils.parsedate_to_datetime(retry_after)
+    except (TypeError, ValueError, IndexError):
+        return THROTTLE_WAITS[attempt]
+    if when.tzinfo is None:  # an HTTP date is always GMT
+        when = when.replace(tzinfo=timezone.utc)
+    seconds = (when - datetime.now(timezone.utc)).total_seconds()
+    return min(max(0, math.ceil(seconds)), THROTTLE_WAIT_CAP)
 
 
 def request_with_retry(

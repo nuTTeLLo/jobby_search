@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 import urllib.error
 import threading
 import unittest
@@ -440,6 +441,25 @@ class RequestWithRetry(unittest.TestCase):
             with mock.patch.object(scrape, "http_request", side_effect=replies):
                 scrape.request_with_retry("url", "label", [])
         self.assertEqual([c.args[0] for c in sleep.call_args_list], [45, 120])
+
+    def test_retry_after_as_an_http_date_is_honoured(self):
+        in_90s = email.utils.format_datetime(
+            datetime.now(timezone.utc) + timedelta(seconds=90), usegmt=True
+        )
+        replies = [http_error(429, in_90s), "body"]
+        with mock.patch.object(scrape.time, "sleep") as sleep:
+            with mock.patch.object(scrape, "http_request", side_effect=replies):
+                scrape.request_with_retry("url", "label", [])
+        self.assertIn(sleep.call_args.args[0], (89, 90, 91))
+
+    def test_a_far_off_or_past_http_date_is_capped_or_immediate(self):
+        far = email.utils.format_datetime(datetime.now(timezone.utc) + timedelta(hours=1), usegmt=True)
+        past = email.utils.format_datetime(datetime.now(timezone.utc) - timedelta(hours=1), usegmt=True)
+        self.assertEqual(scrape.throttle_wait(http_error(429, far), 0), scrape.THROTTLE_WAIT_CAP)
+        self.assertEqual(scrape.throttle_wait(http_error(429, past), 0), 0)
+
+    def test_an_unreadable_retry_after_falls_back(self):
+        self.assertEqual(scrape.throttle_wait(http_error(429, "soon"), 1), 60)
 
     def test_a_5xx_keeps_its_short_backoff(self):
         replies = [http_error(503), "body"]
