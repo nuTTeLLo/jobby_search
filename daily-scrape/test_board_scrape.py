@@ -236,15 +236,26 @@ class SearchDeadline(unittest.TestCase):
 
     def test_a_timed_out_search_keeps_the_pages_it_had(self):
         # A slow response: the socket timeout bounds each read, not the whole response.
+        first_page_in = threading.Event()
         release = threading.Event()
         self.addCleanup(release.set)
 
         def slow_second_page(cfg, search, warnings, rows=None, **kwargs):
             rows.extend([{"id": "li-1"}, {"id": "li-2"}])
-            release.wait(5)
+            first_page_in.set()
+            release.wait(5)  # the second page, still arriving
             return rows
 
-        with mock.patch.object(scrape, "search_linkedin_worldwide", slow_second_page):
+        class StartedThread(threading.Thread):
+            """Lets the deadline pass only once the first page is in, however slowly
+            the worker starts."""
+
+            def join(self, timeout=None):
+                first_page_in.wait(5)
+                super().join(timeout)
+
+        with mock.patch.object(scrape, "search_linkedin_worldwide", slow_second_page), \
+                mock.patch.object(scrape.threading, "Thread", StartedThread):
             with self.assertRaises(scrape.SearchTimedOut) as caught:
                 scrape.search_board({"search_timeout_seconds": 0.05}, "linkedin", self.SEARCH, [])
         self.assertEqual(caught.exception.rows, [{"id": "li-1"}, {"id": "li-2"}])
