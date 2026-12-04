@@ -163,9 +163,10 @@ class SearchThrottling(unittest.TestCase):
 
     def setUp(self):
         # Silence JobSpy's logger for these tests, as JobSpy itself would set it up.
-        logger = logging.getLogger("JobSpy:LinkedIn")
-        logger.addHandler(logging.NullHandler())
-        logger.propagate = False
+        for name in ("JobSpy:LinkedIn", "JobSpy:Seek"):
+            logger = logging.getLogger(name)
+            logger.addHandler(logging.NullHandler())
+            logger.propagate = False
 
     def test_a_429_logged_by_jobspy_marks_the_search_throttled(self):
         def blocked(cfg, site, search):
@@ -197,18 +198,27 @@ class SearchThrottling(unittest.TestCase):
             _, throttled = scrape.search_board({}, "linkedin", self.LOCAL, [])
         self.assertFalse(throttled)
 
-    def test_a_429_from_another_thread_is_not_counted(self):
-        # e.g. an earlier search abandoned at its deadline, still running
-        def other_thread_blocked(cfg, site, search):
-            stray = threading.Thread(
+    def test_a_429_logged_on_jobspys_own_thread_counts(self):
+        # JobSpy scrapes on a thread pool of its own, not the search's thread.
+        def pooled(cfg, site, search):
+            pool = threading.Thread(
                 target=logging.getLogger("JobSpy:LinkedIn").error,
-                args=("429 Response - Blocked by LinkedIn",),
+                args=("429 Response - Blocked by LinkedIn for too many requests",),
             )
-            stray.start()
-            stray.join()
+            pool.start()
+            pool.join()
             return []
 
-        with mock.patch.object(scrape, "search_jobspy", other_thread_blocked):
+        with mock.patch.object(scrape, "search_jobspy", pooled):
+            _, throttled = scrape.search_board({}, "linkedin", self.LOCAL, [])
+        self.assertTrue(throttled)
+
+    def test_a_429_on_another_board_is_not_counted(self):
+        def other_board(cfg, site, search):
+            logging.getLogger("JobSpy:Seek").error("429 Response")
+            return []
+
+        with mock.patch.object(scrape, "search_jobspy", other_board):
             _, throttled = scrape.search_board({}, "linkedin", self.LOCAL, [])
         self.assertFalse(throttled)
 

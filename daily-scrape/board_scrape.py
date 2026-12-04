@@ -21,7 +21,6 @@ path, plus PyJWT to mint the tracker token; see the Dockerfile.
 
 import argparse
 import http.client
-import itertools
 import json
 import logging
 import os
@@ -321,29 +320,27 @@ def search_jobspy(cfg, site, search):
     return frame.astype(object).where(frame.notna(), None).to_dict(orient="records")
 
 
-_search_ids = itertools.count(1)
 # 429 as a number on its own, not inside a posting id in a logged URL.
 HTTP_429_RE = re.compile(r"(?<!\d)429(?!\d)")
 
 
 class ThrottleWatch(logging.Filter):
-    """Notices JobSpy logging a 429 from one thread: how it reports a throttled search.
+    """Notices JobSpy logging a 429: how it reports a throttled search.
+
+    It watches one board's logger while one search on that board runs. Searches run
+    one at a time, so a 429 there belongs to that search; it cannot match on the
+    search's thread, since JobSpy scrapes on threads of its own.
 
     A filter that lets every record through, not a handler: JobSpy only sets up its
     logger's console output while the logger has no handlers.
     """
 
-    def __init__(self, thread_name):
+    def __init__(self):
         super().__init__()
-        self.thread_name = thread_name
         self.throttled = False
 
     def filter(self, record):
-        if (
-            record.levelno >= logging.ERROR
-            and record.threadName == self.thread_name
-            and HTTP_429_RE.search(record.getMessage())
-        ):
+        if record.levelno >= logging.ERROR and HTTP_429_RE.search(record.getMessage()):
             self.throttled = True
         return True
 
@@ -378,11 +375,8 @@ def search_board(cfg, site, search, warnings):
             outcome["error"] = exc
 
     timeout = cfg.get("search_timeout_seconds", DEFAULT_SEARCH_TIMEOUT)
-    # A unique thread name, so the watch ignores a search abandoned at its deadline
-    # that is still logging on its own thread.
-    name = "search-%s-%d" % (site, next(_search_ids))
-    worker = threading.Thread(target=run, name=name, daemon=True)
-    watch = ThrottleWatch(name)
+    worker = threading.Thread(target=run, name="search-%s" % site, daemon=True)
+    watch = ThrottleWatch()
     logger = logging.getLogger(JOBSPY_LOGGERS.get(site, "JobSpy"))
     logger.addFilter(watch)
     try:
