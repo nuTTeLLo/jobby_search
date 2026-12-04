@@ -121,7 +121,9 @@ outright when every search on every board comes back empty.
 
 LinkedIn also throttles outright with HTTP 429, and its blocks last minutes. A request
 the scraper makes itself (a worldwide search page, a posting's details) waits 30s and
-then 60s before its retries, or the `Retry-After` the board sends, up to 2 minutes. JobSpy
+then 60s before its retries, or the `Retry-After` the board sends, up to 2 minutes, unless
+the wait would run a worldwide search past its deadline; it then stops there and keeps the
+pages it has. JobSpy
 retries its own searches and then gives up by logging the 429 and returning what it has,
 so the scraper watches JobSpy's log for it. A search throttled either way is retried once
 at the end of the run, after `throttle_retry_pause_seconds` (120); one throttled again

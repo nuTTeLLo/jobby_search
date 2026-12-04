@@ -117,6 +117,17 @@ class WorldwideSearch(unittest.TestCase):
                 scrape.search_linkedin_worldwide({"hours_old": 24}, self.SEARCH, [])
         self.assertEqual([row["id"] for row in caught.exception.rows], ["li-1", "li-2"])
 
+    def test_a_deadline_cut_keeps_the_pages_so_far(self):
+        # Page 1 arrives; page 2 is refused, and waiting would pass the deadline.
+        replies = ["".join(card(i) for i in range(10)), http_error(429)]
+        with mock.patch.object(scrape, "http_request", side_effect=replies), \
+                mock.patch.object(scrape.time, "monotonic", return_value=1000):
+            with self.assertRaises(scrape.Throttled) as caught:
+                scrape.search_linkedin_worldwide(
+                    {"hours_old": 24}, self.SEARCH, [], deadline=1010
+                )
+        self.assertEqual(len(caught.exception.rows), 10)
+
     def test_a_short_page_does_not_end_the_search(self):
         pages = [card(1) + card(2), card(3), ""]
         with mock.patch.object(scrape, "request_with_retry", side_effect=pages):
@@ -131,7 +142,7 @@ class SearchDeadline(unittest.TestCase):
         release = threading.Event()
         self.addCleanup(release.set)
 
-        def stuck(cfg, search, warnings):
+        def stuck(cfg, search, warnings, deadline=None):
             release.wait(5)
             warnings.append("too late")
             return []
@@ -145,7 +156,7 @@ class SearchDeadline(unittest.TestCase):
         self.assertEqual(warnings, [])
 
     def test_warnings_from_a_finished_search_are_kept(self):
-        def finished(cfg, search, warnings):
+        def finished(cfg, search, warnings, deadline=None):
             warnings.append("page failed")
             return [{"id": "li-1"}]
 
@@ -228,7 +239,7 @@ class SearchThrottling(unittest.TestCase):
         self.assertEqual(logging.getLogger("JobSpy:LinkedIn").filters, [])
 
     def test_a_throttled_worldwide_search_keeps_its_rows(self):
-        def throttled(cfg, search, warnings):
+        def throttled(cfg, search, warnings, deadline=None):
             exc = scrape.Throttled("linkedin failed: HTTP 429")
             exc.rows = [{"id": "li-1"}]
             raise exc
@@ -282,6 +293,28 @@ class RequestWithRetry(unittest.TestCase):
             with mock.patch.object(scrape, "http_request", side_effect=[http_error(429)] * 3):
                 self.assertIsNone(scrape.request_with_retry("url", "label", warnings))
         self.assertEqual(warnings, ["label failed: HTTP 429"])
+
+    def test_a_429_wait_that_would_pass_the_deadline_is_skipped(self):
+        replies = [http_error(429), "body"]
+        with mock.patch.object(scrape.time, "sleep") as sleep, \
+                mock.patch.object(scrape.time, "monotonic", return_value=1000):
+            with mock.patch.object(scrape, "http_request", side_effect=replies):
+                with self.assertRaises(scrape.Throttled):
+                    scrape.request_with_retry(
+                        "url", "label", [], raise_on_throttle=True, deadline=1020
+                    )
+        sleep.assert_not_called()
+
+    def test_a_429_wait_within_the_deadline_goes_ahead(self):
+        replies = [http_error(429), "body"]
+        with mock.patch.object(scrape.time, "sleep") as sleep, \
+                mock.patch.object(scrape.time, "monotonic", return_value=1000):
+            with mock.patch.object(scrape, "http_request", side_effect=replies):
+                body = scrape.request_with_retry(
+                    "url", "label", [], raise_on_throttle=True, deadline=1031
+                )
+        self.assertEqual(body, "body")
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [30])
 
     def test_a_lasting_429_raises_when_asked(self):
         warnings = []
