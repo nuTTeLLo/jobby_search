@@ -65,9 +65,11 @@ APPLY_UNKNOWN = "unknown"
 # JobSpy times out individual requests but not a whole search, so a stalled one
 # would block every board after it. Overridable with search_timeout_seconds.
 DEFAULT_SEARCH_TIMEOUT = 300
-# Room left before a search's deadline for the request after a throttle wait (its
-# timeout is 25s), so waiting out a 429 never runs the search past the deadline.
-DEADLINE_MARGIN = 30
+# A request's own timeout (see http_request), and the room kept before a search's
+# deadline for one: a worldwide search starts no request later than this before its
+# deadline, so it always ends before search_board gives up on it.
+REQUEST_TIMEOUT = 25
+DEADLINE_MARGIN = REQUEST_TIMEOUT + 5
 
 # How long to wait before retrying a request a board refused with HTTP 429, when it
 # sends no usable Retry-After. LinkedIn's blocks last minutes, so a few seconds only
@@ -179,7 +181,7 @@ def read_jwt_secret(env_path):
 # ---------------------------------------------------------------------------- fetch
 
 
-def http_request(url, data=None, headers=None, timeout=25):
+def http_request(url, data=None, headers=None, timeout=REQUEST_TIMEOUT):
     req = urllib.request.Request(
         url,
         data=json.dumps(data).encode() if data is not None else None,
@@ -203,19 +205,23 @@ def request_with_retry(url, label, warnings, raise_on_throttle=False, deadline=N
 
     With raise_on_throttle, a request still refused with HTTP 429 after the retries
     raises Throttled instead of adding a warning, so the caller can retry it later.
-    deadline (a time.monotonic() value) cuts the 429 waits short: a wait that would
-    pass it is skipped and the request treated as refused.
+    deadline (a time.monotonic() value) is the latest a retry may start: a wait that
+    would end after it is skipped, and the last answer stands.
     """
+
+    def wait_fits(wait):
+        return deadline is None or time.monotonic() + wait <= deadline
+
     for attempt in range(3):
         try:
             return http_request(url, **kwargs)
         except urllib.error.HTTPError as exc:
             if exc.code == 429 and attempt < 2:
                 wait = throttle_wait(exc, attempt)
-                if deadline is None or time.monotonic() + wait <= deadline:
+                if wait_fits(wait):
                     time.sleep(wait)
                     continue
-            if exc.code in (500, 502, 503, 504) and attempt < 2:
+            if exc.code in (500, 502, 503, 504) and attempt < 2 and wait_fits(5 * (2**attempt)):
                 time.sleep(5 * (2**attempt))
                 continue
             if exc.code == 429 and raise_on_throttle:
@@ -227,7 +233,7 @@ def request_with_retry(url, label, warnings, raise_on_throttle=False, deadline=N
             warnings.append("%s failed: HTTP %s%s" % (label, exc.code, moved))
             return None
         except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
-            if attempt < 2:
+            if attempt < 2 and wait_fits(5 * (2**attempt)):
                 time.sleep(5 * (2**attempt))
                 continue
             warnings.append("%s failed: %s" % (label, exc))
@@ -264,12 +270,19 @@ def search_linkedin_worldwide(cfg, search, warnings, deadline=None):
     """A remote LinkedIn search across every country.
 
     Asks LinkedIn directly because this needs its geoId, which JobSpy cannot send.
-    Raises Throttled if LinkedIn keeps refusing a page, or if waiting it out would
-    pass deadline; the rows so far go with it.
+    deadline is the latest a request may start. Raises Throttled if LinkedIn keeps
+    refusing a page, or if waiting it out leaves no time before deadline for the next
+    one; the rows so far go with it.
     """
     wanted = cfg.get("worldwide_results_per_search", cfg.get("results_per_search", 100))
     rows = []
     for start in range(0, wanted, LINKEDIN_PAGE_SIZE):
+        if start:
+            time.sleep(random.uniform(3.0, 6.0))
+        if deadline is not None and time.monotonic() > deadline:
+            exc = Throttled("linkedin '%s' ran out of time" % search_label(search))
+            exc.rows = rows[:wanted]
+            raise exc
         query = urllib.parse.urlencode({
             "keywords": search.keywords,
             "geoId": LINKEDIN_WORLDWIDE_GEO_ID,
@@ -293,7 +306,6 @@ def search_linkedin_worldwide(cfg, search, warnings, deadline=None):
         if not page:
             break
         rows += page
-        time.sleep(random.uniform(3.0, 6.0))
     return rows[:wanted]
 
 

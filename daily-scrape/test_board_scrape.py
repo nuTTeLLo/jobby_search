@@ -135,6 +135,85 @@ class WorldwideSearch(unittest.TestCase):
         self.assertEqual([row["id"] for row in rows], ["li-1", "li-2", "li-3"])
 
 
+class FakeClock:
+    """time.monotonic and time.sleep on a clock that only moves when told to."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class WorldwideSearchDeadline(unittest.TestCase):
+    """Waiting out 429s never starts a request too late to finish by the deadline."""
+
+    SEARCH = scrape.Search("Elixir", "Elixir Phoenix", scrape.SCOPE_WORLDWIDE)
+    TIMEOUT = 300
+    DEADLINE = TIMEOUT - scrape.DEADLINE_MARGIN
+
+    def run_search(self, replies, request_seconds):
+        clock = FakeClock()
+        starts = []
+
+        def request(url, **kwargs):
+            starts.append(clock.now)
+            clock.now += request_seconds
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        with mock.patch.object(scrape.time, "monotonic", clock.monotonic), \
+                mock.patch.object(scrape.time, "sleep", clock.sleep), \
+                mock.patch.object(scrape.random, "uniform", return_value=6.0), \
+                mock.patch.object(scrape, "http_request", request):
+            try:
+                rows = scrape.search_linkedin_worldwide(
+                    {"hours_old": 24, "worldwide_results_per_search": 50},
+                    self.SEARCH,
+                    [],
+                    deadline=self.DEADLINE,
+                )
+                outcome = ("done", rows)
+            except scrape.Throttled as exc:
+                outcome = ("throttled", exc.rows)
+        return starts, outcome, clock.now
+
+    def test_a_throttled_search_ends_in_time_with_its_pages(self):
+        page = "".join(card(i) for i in range(10))
+        # Every page is refused once, then served; each request takes the full timeout.
+        replies = [http_error(429), page] * 10
+        starts, (result, rows), finished = self.run_search(replies, scrape.REQUEST_TIMEOUT)
+        self.assertEqual(result, "throttled")
+        self.assertTrue(rows)
+        self.assertLessEqual(max(starts), self.DEADLINE)
+        self.assertLess(finished, self.TIMEOUT)
+
+    def test_a_retry_that_succeeds_near_the_deadline_is_followed_in_time(self):
+        # CodeRabbit's case: a wait ends near the deadline, its retry succeeds, and the
+        # page delay would start the next request too late to finish.
+        page = "".join(card(i) for i in range(10))
+        # With 24s requests and 6s page delays, page 4's last 30s wait ends at 252s
+        # (deadline 270s) and its retry succeeds at 276s. Page 5 would start at 282s
+        # and end past the 300s timeout, so the search stops with its 40 rows instead.
+        replies = [page, http_error(429), page, http_error(429), page, http_error(429), page, page]
+        starts, (result, rows), finished = self.run_search(replies, 24)
+        self.assertEqual(starts[-1], 252)
+        self.assertEqual(result, "throttled")
+        self.assertEqual(len(rows), 40)
+        self.assertLess(finished, self.TIMEOUT)
+
+    def test_an_unthrottled_search_is_untouched(self):
+        page = "".join(card(i) for i in range(10))
+        starts, (result, rows), _ = self.run_search([page] * 5, 2)
+        self.assertEqual(result, "done")
+        self.assertEqual(len(rows), 50)
+
+
 class SearchDeadline(unittest.TestCase):
     SEARCH = scrape.Search("Elixir", "Elixir Phoenix", scrape.SCOPE_WORLDWIDE)
 
