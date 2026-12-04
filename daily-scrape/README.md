@@ -130,3 +130,9 @@ on only its warnings and errors), so the scraper watches JobSpy's log for it. A 
 runs past its deadline anyway keeps the worldwide pages it had. A search throttled either way is retried once
 at the end of the run, after `throttle_retry_pause_seconds` (120); one throttled again
 gets a warning saying its results are missing or partial.
+
+Detail requests (a posting's apply type and description) are bounded across the run,
+since the batch is only posted once every posting has its details and the CronJob is
+killed at 90 minutes. They wait out a 429 only within `detail_wait_budget_seconds` of the
+run's start (3600), and once a board has refused one even after its waits, that board's
+later detail requests skip them; those postings come through without details.

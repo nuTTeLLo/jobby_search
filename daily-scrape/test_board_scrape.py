@@ -516,8 +516,60 @@ class FetchDetails(unittest.TestCase):
         self.assertEqual(second, first)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class DetailWaitBudget(unittest.TestCase):
+    """Detail requests stop waiting out 429s before the run can hit its job deadline."""
+
+    def run_details(self, postings, replies, budget_seconds=3600, request_seconds=1):
+        clock = FakeClock()
+        calls = []
+
+        def request(url, **kwargs):
+            calls.append(clock.now)
+            clock.now += request_seconds
+            reply = replies(len(calls))
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        warnings = []
+        with mock.patch.object(scrape.time, "monotonic", clock.monotonic), \
+                mock.patch.object(scrape.time, "sleep", clock.sleep), \
+                mock.patch.object(scrape, "http_request", request):
+            budget = scrape.DetailBudget(budget_seconds)
+            cache = {}
+            results = [
+                scrape.fetch_details("linkedin", str(i), {}, warnings, cache, budget)
+                for i in range(postings)
+            ]
+        return results, warnings, calls, clock.now
+
+    def test_a_board_still_throttling_stops_costing_waits(self):
+        # 60 postings, every request refused: only the first waits (30s + 60s).
+        results, warnings, calls, elapsed = self.run_details(60, lambda n: http_error(429))
+        self.assertEqual(results, [(scrape.APPLY_UNKNOWN, None)] * 60)
+        self.assertEqual(len(calls), 3 + 59)
+        self.assertLess(elapsed, 600)  # was 60 * 90s of waits: past the 5400s job deadline
+        self.assertEqual(len(warnings), 60)
+        self.assertEqual(warnings[0], "details for linkedin 0 failed: HTTP 429")
+
+    def test_a_429_the_waits_get_past_still_gets_its_details(self):
+        page = '<a class="apply-link-offsite"></a>'
+        results, warnings, calls, _ = self.run_details(
+            2, lambda n: http_error(429) if n == 1 else page
+        )
+        self.assertEqual([r[0] for r in results], [scrape.APPLY_EXTERNAL] * 2)
+        self.assertEqual(warnings, [])
+        self.assertEqual(len(calls), 3)
+
+    def test_no_waits_once_the_budget_is_spent(self):
+        page = '<a class="apply-link-offsite"></a>'
+        results, warnings, calls, _ = self.run_details(
+            1, lambda n: http_error(429) if n == 1 else page, budget_seconds=10
+        )
+        self.assertEqual(results, [(scrape.APPLY_UNKNOWN, None)])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(warnings, ["details for linkedin 0 failed: HTTP 429"])
+
 
 
 class ThrottledSearchRetry(unittest.TestCase):
@@ -584,3 +636,7 @@ class ThrottledSearchRetry(unittest.TestCase):
         _, calls, _, sleeps = self.run_main(replies)
         self.assertEqual(calls, ["Software Engineer", "Elixir"])
         self.assertNotIn(7, sleeps)
+
+
+if __name__ == "__main__":
+    unittest.main()

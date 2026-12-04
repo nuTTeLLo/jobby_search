@@ -76,6 +76,11 @@ DEADLINE_MARGIN = REQUEST_TIMEOUT + 5
 # lands the retry inside the same block. Retry-After is honoured up to the cap.
 THROTTLE_WAITS = (30, 60)
 THROTTLE_WAIT_CAP = 120
+# How long into a run detail requests may still wait out a 429. The CronJob is killed
+# at 90 minutes (activeDeadlineSeconds 5400), and the batch is only posted once every
+# posting's details are in, so waits stop well before that. Overridable with
+# detail_wait_budget_seconds.
+DEFAULT_DETAIL_WAIT_BUDGET = 3600
 # A search a board throttled is retried once at the end of the run, after this pause.
 # Overridable with throttle_retry_pause_seconds.
 DEFAULT_THROTTLE_RETRY_PAUSE = 120
@@ -453,7 +458,7 @@ def html_to_text(html):
     return markdown_converter(html) or None
 
 
-def linkedin_details(job_id, warnings):
+def linkedin_details(job_id, warnings, budget=None):
     """Apply type and description of a LinkedIn posting, from its guest page.
 
     The page marks the apply button's destination: `apply-link-onsite` for
@@ -461,10 +466,12 @@ def linkedin_details(job_id, warnings):
     external ATS. Some postings render neither, hence the unknown case. The same page
     carries the full description, which the fit sweep scores.
     """
-    html = request_with_retry(
+    html = detail_request(
+        "linkedin",
         "%s/%s" % (LINKEDIN_POSTING_URL, job_id),
         "details for linkedin %s" % job_id,
         warnings,
+        budget,
         headers={"Accept": "text/html,application/xhtml+xml"},
     )
     if html is None:
@@ -484,17 +491,19 @@ def linkedin_details(job_id, warnings):
     return apply_type, html_to_text(str(markup)) if markup else None
 
 
-def seek_details(job_id, warnings):
+def seek_details(job_id, warnings, budget=None):
     """Apply type and description of a Seek posting.
 
     Seek's job details carry `isLinkOut`: true for the "Apply" button that leaves for
     the employer's site, false for Seek's own Quick apply. The search results include
     neither that nor the description, so it costs one GraphQL call per posting.
     """
-    body = request_with_retry(
+    body = detail_request(
+        "seek",
         SEEK_GRAPHQL_URL,
         "details for seek %s" % job_id,
         warnings,
+        budget,
         data={
             "operationName": "jobDetails",
             "variables": {"jobId": job_id},
@@ -521,29 +530,60 @@ def seek_details(job_id, warnings):
     return apply_type, html_to_text(job.get("content"))
 
 
+class DetailBudget:
+    """Bounds how long a run's detail requests spend waiting out HTTP 429s.
+
+    A detail request may wait out a 429 until the run's budget is spent. Once a board
+    has refused one even after those waits, its later detail requests skip them: a
+    board still refusing would cost up to 90s a posting, for postings that would only
+    come back without their details anyway.
+    """
+
+    def __init__(self, seconds):
+        self.deadline = time.monotonic() + seconds
+        self.throttled = set()
+
+    def deadline_for(self, site):
+        return float("-inf") if site in self.throttled else self.deadline
+
+
+def detail_request(site, url, label, warnings, budget, **kwargs):
+    """request_with_retry for one posting's details, within the run's DetailBudget."""
+    if budget is None:
+        return request_with_retry(url, label, warnings, **kwargs)
+    try:
+        return request_with_retry(
+            url, label, warnings, raise_on_throttle=True, deadline=budget.deadline_for(site), **kwargs
+        )
+    except Throttled as exc:
+        warnings.append(str(exc))
+        budget.throttled.add(site)
+        return None
+
+
 def board_id(site, jobspy_id):
     """The board's own posting id, from JobSpy's prefixed one."""
     prefix = SITES[site]["jobspy_prefix"]
     return jobspy_id[len(prefix):] if jobspy_id.startswith(prefix) else jobspy_id
 
 
-def fetch_details(site, posting_id, result, warnings, cache):
+def fetch_details(site, posting_id, result, warnings, cache, budget=None):
     """posting_details, at most once per posting: the niche filter may already have
     needed it, and the same posting can come back from several searches."""
     key = (site, posting_id)
     if key not in cache:
-        cache[key] = posting_details(site, posting_id, result, warnings)
+        cache[key] = posting_details(site, posting_id, result, warnings, budget)
         if site != "indeed":  # Indeed's are already in hand, so nothing was requested
             time.sleep(random.uniform(1.5, 3.0))
     return cache[key]
 
 
-def posting_details(site, posting_id, result, warnings):
+def posting_details(site, posting_id, result, warnings, budget=None):
     """(apply type, description) for one posting."""
     if site == "linkedin":
-        return linkedin_details(posting_id, warnings)
+        return linkedin_details(posting_id, warnings, budget)
     if site == "seek":
-        return seek_details(posting_id, warnings)
+        return seek_details(posting_id, warnings, budget)
     # Indeed's search results already have both (apply_type is the fork's field).
     apply_type = result.get("apply_type")
     if apply_type not in (APPLY_EASY, APPLY_EXTERNAL):
@@ -847,6 +887,7 @@ def main():
         return 2
 
     run_time = datetime.now().astimezone()
+    detail_budget = DetailBudget(cfg.get("detail_wait_budget_seconds", DEFAULT_DETAIL_WAIT_BUDGET))
     warnings = []
     include_re = re.compile(cfg["title_include"], re.I)
     # Niche searches look past title_include, since a role that only names the term in
@@ -877,7 +918,7 @@ def main():
                 search.term,
                 title,
                 niche_role_re,
-                lambda: fetch_details(site, posting_id, result, warnings, details)[1],
+                lambda: fetch_details(site, posting_id, result, warnings, details, detail_budget)[1],
             ):
                 continue
             candidates[(site, posting_id)] = result
@@ -953,7 +994,7 @@ def main():
     # 2. classify how each survivor is applied to, and collect its description
     jobs = []
     for (site, posting_id), result in candidates.items():
-        apply_type, description = fetch_details(site, posting_id, result, warnings, details)
+        apply_type, description = fetch_details(site, posting_id, result, warnings, details, detail_budget)
         jobs.append({
             "external_id": SITES[site]["external_prefix"] + posting_id,
             "job_title": result.get("title") or "",
