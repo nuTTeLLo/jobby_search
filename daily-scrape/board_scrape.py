@@ -213,17 +213,25 @@ def throttle_wait(exc, attempt):
     return THROTTLE_WAITS[attempt]
 
 
-def request_with_retry(url, label, warnings, raise_on_throttle=False, deadline=None, **kwargs):
+def request_with_retry(
+    url, label, warnings, raise_on_throttle=False, deadline=None, throttle_deadline=None, **kwargs
+):
     """Fetch, retrying transport errors and throttling. Returns the body or None.
 
     With raise_on_throttle, a request still refused with HTTP 429 after the retries
     raises Throttled instead of adding a warning, so the caller can retry it later.
     deadline (a time.monotonic() value) is the latest a retry may start: a wait that
-    would end after it is skipped, and the last answer stands.
+    would end after it is skipped, and the last answer stands. throttle_deadline does
+    the same for 429 waits only.
     """
 
-    def wait_fits(wait):
-        return deadline is None or time.monotonic() + wait <= deadline
+    def wait_fits(wait, limit=deadline):
+        return limit is None or time.monotonic() + wait <= limit
+
+    if throttle_deadline is not None:
+        throttle_limit = throttle_deadline if deadline is None else min(deadline, throttle_deadline)
+    else:
+        throttle_limit = deadline
 
     for attempt in range(3):
         try:
@@ -231,7 +239,7 @@ def request_with_retry(url, label, warnings, raise_on_throttle=False, deadline=N
         except urllib.error.HTTPError as exc:
             if exc.code == 429 and attempt < 2:
                 wait = throttle_wait(exc, attempt)
-                if wait_fits(wait):
+                if wait_fits(wait, throttle_limit):
                     time.sleep(wait)
                     continue
             if exc.code in (500, 502, 503, 504) and attempt < 2 and wait_fits(5 * (2**attempt)):
@@ -531,7 +539,8 @@ def seek_details(job_id, warnings, budget=None):
 
 
 class DetailBudget:
-    """Bounds how long a run's detail requests spend waiting out HTTP 429s.
+    """Bounds how long a run's detail requests spend waiting out HTTP 429s; their short
+    retries after a 5xx or a dropped connection are not counted.
 
     A detail request may wait out a 429 until the run's budget is spent. Once a board
     has refused one even after those waits, its later detail requests skip them: a
@@ -553,7 +562,12 @@ def detail_request(site, url, label, warnings, budget, **kwargs):
         return request_with_retry(url, label, warnings, **kwargs)
     try:
         return request_with_retry(
-            url, label, warnings, raise_on_throttle=True, deadline=budget.deadline_for(site), **kwargs
+            url,
+            label,
+            warnings,
+            raise_on_throttle=True,
+            throttle_deadline=budget.deadline_for(site),
+            **kwargs,
         )
     except Throttled as exc:
         warnings.append(str(exc))

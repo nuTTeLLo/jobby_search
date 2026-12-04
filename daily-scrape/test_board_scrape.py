@@ -561,6 +561,23 @@ class DetailWaitBudget(unittest.TestCase):
         self.assertEqual(warnings, [])
         self.assertEqual(len(calls), 3)
 
+    def test_other_retries_still_run_for_a_throttled_board(self):
+        # Posting 0 is refused throughout; posting 1 gets a 503, then its page.
+        page = '<a class="apply-link-offsite"></a>'
+        replies = {1: http_error(429), 2: http_error(429), 3: http_error(429), 4: http_error(503), 5: page}
+        results, warnings, calls, _ = self.run_details(2, replies.get)
+        self.assertEqual(results, [(scrape.APPLY_UNKNOWN, None), (scrape.APPLY_EXTERNAL, None)])
+        self.assertEqual(warnings, ["details for linkedin 0 failed: HTTP 429"])
+        self.assertEqual(len(calls), 5)
+
+    def test_other_retries_still_run_once_the_budget_is_spent(self):
+        page = '<a class="apply-link-offsite"></a>'
+        results, warnings, _, _ = self.run_details(
+            1, {1: http_error(503), 2: page}.get, budget_seconds=1
+        )
+        self.assertEqual(results, [(scrape.APPLY_EXTERNAL, None)])
+        self.assertEqual(warnings, [])
+
     def test_no_waits_once_the_budget_is_spent(self):
         page = '<a class="apply-link-offsite"></a>'
         results, warnings, calls, _ = self.run_details(
