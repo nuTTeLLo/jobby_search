@@ -220,6 +220,26 @@ class WorldwideSearchDeadline(unittest.TestCase):
         self.assertEqual(self.last_reason, scrape.CUT_SHORT_OUT_OF_TIME)
         self.assertLess(finished, self.TIMEOUT)
 
+    def test_a_5xx_whose_retry_cannot_fit_is_cut_short(self):
+        # CodeRabbit's case: with 16s requests, page 5's second 503 lands at 266s, and
+        # its 10s retry would start after the 270s deadline. Before, the search ended
+        # as if that were an empty last page, and was never retried.
+        page = "".join(card(i) for i in range(10))
+        replies = [page] + [http_error(503), http_error(503), page] * 10
+        starts, (result, rows), _ = self.run_search(replies, 16)
+        self.assertEqual(starts[-1], 250)
+        self.assertEqual(result, "throttled")
+        self.assertEqual(self.last_reason, scrape.CUT_SHORT_OUT_OF_TIME)
+        self.assertEqual(len(rows), 40)
+
+    def test_a_dropped_connection_whose_retry_cannot_fit_is_cut_short(self):
+        page = "".join(card(i) for i in range(10))
+        replies = [page] + [OSError("connection reset"), OSError("connection reset"), page] * 10
+        _, (result, rows), _ = self.run_search(replies, 16)
+        self.assertEqual(result, "throttled")
+        self.assertEqual(self.last_reason, scrape.CUT_SHORT_OUT_OF_TIME)
+        self.assertEqual(len(rows), 40)
+
     def test_an_unthrottled_search_is_untouched(self):
         page = "".join(card(i) for i in range(10))
         starts, (result, rows), _ = self.run_search([page] * 5, 2)
@@ -525,6 +545,18 @@ class RequestWithRetry(unittest.TestCase):
                 )
         self.assertEqual(body, "body")
         self.assertEqual([c.args[0] for c in sleep.call_args_list], [30])
+
+    def test_a_detail_requests_5xx_still_retries_and_warns(self):
+        # Detail requests pass no deadline: unchanged short retries, then a warning.
+        warnings = []
+        with mock.patch.object(scrape.time, "sleep"):
+            with mock.patch.object(scrape, "http_request", side_effect=[http_error(503)] * 3):
+                self.assertIsNone(
+                    scrape.request_with_retry(
+                        "url", "label", warnings, raise_on_throttle=True, throttle_deadline=0
+                    )
+                )
+        self.assertEqual(warnings, ["label failed: HTTP 503"])
 
     def test_a_lasting_429_raises_when_asked(self):
         warnings = []

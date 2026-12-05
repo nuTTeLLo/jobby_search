@@ -242,9 +242,16 @@ def request_with_retry(
     With raise_on_throttle, a request still refused with HTTP 429 after the retries
     raises Throttled instead of adding a warning, so the caller can retry it later.
     deadline (a time.monotonic() value) is the latest a retry may start: a wait that
-    would end after it is skipped, and the last answer stands. throttle_deadline does
-    the same for 429 waits only.
+    would end after it is skipped, and the last answer stands. With raise_on_throttle,
+    a 5xx or transport error whose retry deadline rules out raises Throttled
+    (CUT_SHORT_OUT_OF_TIME), since the request was cut short rather than answered.
+    throttle_deadline does the same as deadline for 429 waits only.
     """
+
+    def out_of_time(problem):
+        if raise_on_throttle and deadline is not None:
+            raise Throttled("%s: %s, and no time left to retry" % (label, problem),
+                            CUT_SHORT_OUT_OF_TIME)
 
     def wait_fits(wait, limit=deadline):
         return limit is None or time.monotonic() + wait <= limit
@@ -263,9 +270,11 @@ def request_with_retry(
                 if wait_fits(wait, throttle_limit):
                     time.sleep(wait)
                     continue
-            if exc.code in (500, 502, 503, 504) and attempt < 2 and wait_fits(5 * (2**attempt)):
-                time.sleep(5 * (2**attempt))
-                continue
+            if exc.code in (500, 502, 503, 504) and attempt < 2:
+                if wait_fits(5 * (2**attempt)):
+                    time.sleep(5 * (2**attempt))
+                    continue
+                out_of_time("HTTP %s" % exc.code)
             if exc.code == 429 and raise_on_throttle:
                 raise Throttled("%s failed: HTTP 429" % label) from exc
             # urllib will not follow a redirected POST, so a board moving its API shows
@@ -275,9 +284,11 @@ def request_with_retry(
             warnings.append("%s failed: HTTP %s%s" % (label, exc.code, moved))
             return None
         except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
-            if attempt < 2 and wait_fits(5 * (2**attempt)):
-                time.sleep(5 * (2**attempt))
-                continue
+            if attempt < 2:
+                if wait_fits(5 * (2**attempt)):
+                    time.sleep(5 * (2**attempt))
+                    continue
+                out_of_time(exc)
             warnings.append("%s failed: %s" % (label, exc))
             return None
     return None
