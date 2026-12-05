@@ -182,6 +182,7 @@ class WorldwideSearchDeadline(unittest.TestCase):
                 outcome = ("done", rows)
             except scrape.Throttled as exc:
                 outcome = ("throttled", exc.rows)
+                self.last_reason = exc.reason
         return starts, outcome, clock.now
 
     def test_a_throttled_search_ends_in_time_with_its_pages(self):
@@ -206,6 +207,17 @@ class WorldwideSearchDeadline(unittest.TestCase):
         self.assertEqual(starts[-1], 252)
         self.assertEqual(result, "throttled")
         self.assertEqual(len(rows), 40)
+        self.assertLess(finished, self.TIMEOUT)
+
+    def test_running_out_of_time_is_told_apart_from_a_429(self):
+        # Each page after the first gets two 503s before it is served, and with 21s
+        # requests those retries use up the search's time by page 5, with no 429.
+        page = "".join(card(i) for i in range(10))
+        replies = [page] + [http_error(503), http_error(503), page] * 10
+        _, (result, rows), finished = self.run_search(replies, 21)
+        self.assertEqual(result, "throttled")
+        self.assertEqual(len(rows), 40)
+        self.assertEqual(self.last_reason, scrape.CUT_SHORT_OUT_OF_TIME)
         self.assertLess(finished, self.TIMEOUT)
 
     def test_an_unthrottled_search_is_untouched(self):
@@ -399,6 +411,23 @@ class SearchThrottling(unittest.TestCase):
         with mock.patch.object(scrape, "search_jobspy", return_value=[]):
             scrape.search_board({}, "linkedin", self.LOCAL, [])
         self.assertEqual(logging.getLogger("JobSpy:LinkedIn").filters, [])
+
+    def test_search_board_reports_why_a_search_was_cut_short(self):
+        def out_of_time(cfg, search, warnings, **kwargs):
+            raise scrape.Throttled("ran out of time", scrape.CUT_SHORT_OUT_OF_TIME)
+
+        with mock.patch.object(scrape, "search_linkedin_worldwide", out_of_time):
+            _, cut_short = scrape.search_board({}, "linkedin", self.WORLDWIDE, [])
+        self.assertEqual(cut_short, scrape.CUT_SHORT_OUT_OF_TIME)
+
+    def test_a_jobspy_429_is_reported_as_a_429(self):
+        def blocked(cfg, site, search):
+            logging.getLogger("JobSpy:LinkedIn").error("429 Response - Blocked by LinkedIn")
+            return []
+
+        with mock.patch.object(scrape, "search_jobspy", blocked):
+            _, cut_short = scrape.search_board({}, "linkedin", self.LOCAL, [])
+        self.assertEqual(cut_short, scrape.CUT_SHORT_429)
 
     def test_a_throttled_worldwide_search_keeps_its_rows(self):
         def throttled(cfg, search, warnings, **kwargs):
@@ -656,8 +685,8 @@ class ThrottledSearchRetry(unittest.TestCase):
 
     def test_a_throttled_search_is_retried_after_the_others(self):
         replies = {
-            "Software Engineer": [([{"id": "li-1", "title": "Software Engineer"}], False)],
-            "Elixir": [([], True), ([{"id": "li-2", "title": "Elixir Engineer"}], False)],
+            "Software Engineer": [([{"id": "li-1", "title": "Software Engineer"}], None)],
+            "Elixir": [([], scrape.CUT_SHORT_429), ([{"id": "li-2", "title": "Elixir Engineer"}], None)],
         }
         code, calls, out, sleeps = self.run_main(replies)
         self.assertEqual(code, 0)
@@ -668,18 +697,36 @@ class ThrottledSearchRetry(unittest.TestCase):
 
     def test_a_search_throttled_twice_is_reported(self):
         replies = {
-            "Software Engineer": [([{"id": "li-1", "title": "Software Engineer"}], False)],
-            "Elixir": [([], True), ([], True)],
+            "Software Engineer": [([{"id": "li-1", "title": "Software Engineer"}], None)],
+            "Elixir": [([], scrape.CUT_SHORT_429), ([], scrape.CUT_SHORT_429)],
         }
         code, calls, out, _ = self.run_main(replies)
         self.assertEqual(code, 0)
         self.assertEqual(calls, ["Software Engineer", "Elixir", "Elixir"])
-        self.assertIn("linkedin 'Elixir' was throttled (HTTP 429), and again on its retry", out)
+        self.assertIn(
+            "linkedin 'Elixir' was cut short (HTTP 429), and again on its retry at the end of "
+            "the run (HTTP 429)",
+            out,
+        )
+
+    def test_a_search_out_of_time_is_not_reported_as_a_429(self):
+        replies = {
+            "Software Engineer": [([{"id": "li-1", "title": "Software Engineer"}], None)],
+            "Elixir": [([], scrape.CUT_SHORT_OUT_OF_TIME), ([], scrape.CUT_SHORT_OUT_OF_TIME)],
+        }
+        _, calls, out, _ = self.run_main(replies)
+        self.assertEqual(calls, ["Software Engineer", "Elixir", "Elixir"])
+        self.assertIn(
+            "linkedin 'Elixir' was cut short (ran out of time before its deadline), and again "
+            "on its retry at the end of the run (ran out of time before its deadline)",
+            out,
+        )
+        self.assertNotIn("429", out)
 
     def test_no_pause_without_throttling(self):
         replies = {
-            "Software Engineer": [([{"id": "li-1", "title": "Software Engineer"}], False)],
-            "Elixir": [([], False)],
+            "Software Engineer": [([{"id": "li-1", "title": "Software Engineer"}], None)],
+            "Elixir": [([], None)],
         }
         _, calls, _, sleeps = self.run_main(replies)
         self.assertEqual(calls, ["Software Engineer", "Elixir"])

@@ -142,8 +142,19 @@ class SearchTimedOut(Exception):
         self.rows = list(rows)
 
 
+# Why a search was cut short and queued for a retry at the end of the run.
+CUT_SHORT_429 = "HTTP 429"
+CUT_SHORT_OUT_OF_TIME = "ran out of time before its deadline"
+
+
 class Throttled(Exception):
-    """A board kept answering HTTP 429 after request_with_retry's waits."""
+    """A search was cut short: the board kept answering HTTP 429 after
+    request_with_retry's waits, or retrying used up the search's time. reason is
+    CUT_SHORT_429 or CUT_SHORT_OUT_OF_TIME."""
+
+    def __init__(self, message, reason=CUT_SHORT_429):
+        super().__init__(message)
+        self.reason = reason
 
 
 # --------------------------------------------------------------------------- config
@@ -312,7 +323,9 @@ def search_linkedin_worldwide(cfg, search, warnings, deadline=None, rows=None):
         if start:
             time.sleep(random.uniform(3.0, 6.0))
         if deadline is not None and time.monotonic() > deadline:
-            exc = Throttled("linkedin '%s' ran out of time" % search_label(search))
+            exc = Throttled(
+                "linkedin '%s' ran out of time" % search_label(search), CUT_SHORT_OUT_OF_TIME
+            )
             exc.rows = rows[:wanted]
             raise exc
         query = urllib.parse.urlencode({
@@ -413,8 +426,9 @@ def search_board(cfg, site, search, warnings):
 
     Boards are searched one at a time so a board that errors or throttles costs
     only its own results, and so each gets its own date window (see search_jobspy).
-    Returns (rows as dicts in JobSpy's shape, whether the board throttled the search).
-    A throttled search's rows are whatever arrived before the board refused.
+    Returns (rows as dicts in JobSpy's shape, why the search was cut short: None, or
+    CUT_SHORT_429 or CUT_SHORT_OUT_OF_TIME). A cut-short search's rows are whatever
+    arrived before it stopped.
     """
     label = "%s '%s'" % (site, search_label(search))
 
@@ -440,7 +454,7 @@ def search_board(cfg, site, search, warnings):
                 outcome["rows"] = search_jobspy(cfg, site, search)
         except Throttled as exc:
             outcome["rows"] = getattr(exc, "rows", [])
-            outcome["throttled"] = True
+            outcome["cut_short"] = exc.reason
         except Exception as exc:  # noqa: BLE001 - one board's failure must not end the run
             outcome["error"] = exc
 
@@ -463,8 +477,8 @@ def search_board(cfg, site, search, warnings):
     if "error" in outcome:
         exc = outcome["error"]
         warnings.append("%s failed: %s: %s" % (label, type(exc).__name__, exc))
-        return [], False
-    return outcome["rows"], outcome.get("throttled", False) or watch.throttled
+        return [], None
+    return outcome["rows"], outcome.get("cut_short") or (CUT_SHORT_429 if watch.throttled else None)
 
 
 def html_to_text(html):
@@ -955,27 +969,28 @@ def main():
         collect(site, search, results)
 
     def run_search(site, search):
-        """One search, its results collected. Returns whether the board throttled it.
+        """One search, its results collected. Returns why it was cut short, or None.
 
         A search that runs past its deadline raises SearchTimedOut, after collecting
         whatever it had found.
         """
         try:
-            results, throttled = search_board(cfg, site, search, warnings)
+            results, cut_short = search_board(cfg, site, search, warnings)
         except SearchTimedOut as exc:
             record(site, search, exc.rows)
             raise
         record(site, search, results)
-        return throttled
+        return cut_short
 
-    # A search a board throttles (HTTP 429) gets one more try at the end of the run,
-    # by when the block has usually lifted.
+    # A search cut short (an HTTP 429, or retries that used up its time) gets one more
+    # try at the end of the run, by when a block has usually lifted.
     throttled = []
     for site in cfg["sites"]:
         for search in planned_searches(cfg, site):
             try:
-                if run_search(site, search):
-                    throttled.append((site, search))
+                cut_short = run_search(site, search)
+                if cut_short:
+                    throttled.append((site, search, cut_short))
             except SearchTimedOut as exc:
                 warnings.append("%s; skipping %s's remaining searches." % (exc, site))
                 break
@@ -983,20 +998,21 @@ def main():
 
     if throttled:
         time.sleep(cfg.get("throttle_retry_pause_seconds", DEFAULT_THROTTLE_RETRY_PAUSE))
-    for site, search in throttled:
+    for site, search, first_cut in throttled:
         label = "%s '%s'" % (site, search_label(search))
         try:
-            still_throttled = run_search(site, search)
+            retry_cut = run_search(site, search)
         except SearchTimedOut as exc:
-            warnings.append("%s on its retry after HTTP 429." % exc)
+            warnings.append("%s on its retry after %s." % (exc, first_cut))
             continue
-        if still_throttled:
+        if retry_cut:
             warnings.append(
-                "%s was throttled (HTTP 429), and again on its retry at the end of the "
-                "run; its results are missing or partial." % label
+                "%s was cut short (%s), and again on its retry at the end of the run (%s); "
+                "its results are missing or partial." % (label, first_cut, retry_cut)
             )
         else:
-            print("  %s was throttled; its retry got through." % label, file=sys.stderr)
+            print("  %s was cut short (%s); its retry got through." % (label, first_cut),
+                  file=sys.stderr)
         time.sleep(random.uniform(3.0, 6.0))
 
     for site in cfg["sites"]:

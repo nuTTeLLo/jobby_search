@@ -127,9 +127,10 @@ too little time, it stops there, keeps the pages it has, and counts as throttled
 gives up on a throttled search by logging the 429 and returning what it has (LinkedIn and
 Seek log it as an error, Indeed only at INFO, so JobSpy runs at INFO and the scraper passes
 on only its warnings and errors), so the scraper watches JobSpy's log for it. A search that
-runs past its deadline anyway keeps the worldwide pages it had. A search throttled either way is retried once
-at the end of the run, after `throttle_retry_pause_seconds` (120); one throttled again
-gets a warning saying its results are missing or partial.
+runs past its deadline anyway keeps the worldwide pages it had. A search cut short, by a 429 or by
+retries that used up its time, is retried once at the end of the run, after `throttle_retry_pause_seconds` (120); one cut short again
+gets a warning naming why each attempt stopped (an HTTP 429, or running out of time
+retrying) and saying its results are missing or partial.
 
 Detail requests (a posting's apply type and description) are bounded across the run,
 since the batch is only posted once every posting has its details and the CronJob is
