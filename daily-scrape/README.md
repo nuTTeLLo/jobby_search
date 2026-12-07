@@ -60,7 +60,9 @@ time. These go straight to LinkedIn's guest search, because a worldwide search n
 `geoId`, which JobSpy cannot send; the location text "Worldwide" resolves to places in
 Japan. Each entry gives the `term` a posting must name and the `keywords` to ask for.
 Plain "Elixir" works poorly there, as it mostly matches companies whose names start with
-"El", so the keywords are fuller phrases.
+"El", so the keywords are fuller phrases. They take `worldwide_results_per_search`
+results each (50), fewer than other searches, because a worldwide search's padding costs
+a description request per posting and is most of the run's LinkedIn traffic.
 
 Boards pad these niche searches with unrelated postings, so a remote or worldwide result
 is kept only if it names the term as a whole word, in its title or else in its
@@ -116,3 +118,22 @@ under-reported run is visible in `kubectl logs` instead of silently looking like
 quiet day. LinkedIn in particular soft-throttles by serving empty pages, and running the
 scrape several times in quick succession reliably triggers it. The run only fails
 outright when every search on every board comes back empty.
+
+LinkedIn also throttles outright with HTTP 429, and its blocks last minutes. A request
+the scraper makes itself (a worldwide search page, a posting's details) waits 30s and
+then 60s before its retries, or the `Retry-After` the board sends, up to 2 minutes. A worldwide
+search never starts a request it could not finish before its deadline: when waiting leaves
+too little time, it stops there, keeps the pages it has, and counts as throttled. JobSpy
+gives up on a throttled search by logging the 429 and returning what it has (LinkedIn and
+Seek log it as an error, Indeed only at INFO, so JobSpy runs at INFO and the scraper passes
+on only its warnings and errors), so the scraper watches JobSpy's log for it. A search that
+runs past its deadline anyway keeps the worldwide pages it had. A search cut short, by a 429 or by
+retries that used up its time, is retried once at the end of the run, after `throttle_retry_pause_seconds` (120); one cut short again
+gets a warning naming why each attempt stopped (an HTTP 429, or running out of time
+retrying) and saying its results are missing or partial.
+
+Detail requests (a posting's apply type and description) are bounded across the run,
+since the batch is only posted once every posting has its details and the CronJob is
+killed at 90 minutes. They wait out a 429 only within `detail_wait_budget_seconds` of the
+run's start (3600), and once a board has refused one even after its waits, that board's
+later detail requests skip them; those postings come through without details.
