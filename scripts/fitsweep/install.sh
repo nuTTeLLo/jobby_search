@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Installs the fit sweep on this Mac: builds backend/cmd/fitsweep to
 # ~/.local/bin/fitsweep, installs run.sh as ~/.local/bin/jobsearch-fitsweep, and
-# loads a LaunchAgent that runs it daily at 09:30, half an hour after the
-# cluster's 09:00 board scrape. A Mac asleep at 09:30 runs it on waking.
+# loads a LaunchAgent that runs it daily at 10:00, an hour after the
+# cluster's 09:00 board scrape. A Mac asleep at 10:00 runs it on waking.
 #
 # Re-run after pulling changes to rebuild. Needs ~/.config/jobsearch/fitsweep.env
 # (see the README next to this script); it is created from a template if missing.
@@ -67,9 +67,9 @@ cat > "$plist" <<EOF
 	<key>StartCalendarInterval</key>
 	<dict>
 		<key>Hour</key>
-		<integer>9</integer>
+		<integer>10</integer>
 		<key>Minute</key>
-		<integer>30</integer>
+		<integer>0</integer>
 	</dict>
 	<key>WorkingDirectory</key>
 	<string>$HOME</string>
@@ -79,5 +79,5 @@ EOF
 
 launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$plist"
-echo "Installed. Runs daily at 09:30. Try it now with: jobsearch-fitsweep --dry-run"
+echo "Installed. Runs daily at 10:00. Try it now with: jobsearch-fitsweep --dry-run"
 echo "Logs: $logs/fit_sweep.{out,err}.log"
