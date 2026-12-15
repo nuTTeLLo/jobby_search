@@ -26,6 +26,8 @@ export default function PasskeySettings() {
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
+  // IDs whose removal is in flight, so a double click sends one DELETE.
+  const [removing, setRemoving] = useState(() => new Set());
   const supported = browserSupportsWebAuthn();
 
   useEffect(() => {
@@ -52,12 +54,21 @@ export default function PasskeySettings() {
   };
 
   const handleDelete = async (passkey) => {
+    if (removing.has(passkey.id)) return;
     if (!window.confirm(`Remove the passkey "${passkey.name}"? It will no longer sign you in.`)) return;
+    setMessage(null);
+    setRemoving((current) => new Set(current).add(passkey.id));
     try {
       await deletePasskey(passkey.id);
       setPasskeys((current) => current.filter((p) => p.id !== passkey.id));
     } catch (error) {
       setMessage({ text: 'Failed to remove passkey: ' + error.message, type: 'error' });
+    } finally {
+      setRemoving((current) => {
+        const next = new Set(current);
+        next.delete(passkey.id);
+        return next;
+      });
     }
   };
 
@@ -98,8 +109,12 @@ export default function PasskeySettings() {
                   Added {formatDate(p.created_at)} · Last used {formatDate(p.last_used_at)}
                 </div>
               </div>
-              <button onClick={() => handleDelete(p)} style={styles.secondaryBtn}>
-                Remove
+              <button
+                onClick={() => handleDelete(p)}
+                disabled={removing.has(p.id)}
+                style={styles.secondaryBtn}
+              >
+                {removing.has(p.id) ? 'Removing…' : 'Remove'}
               </button>
             </li>
           ))}
@@ -114,12 +129,14 @@ export default function PasskeySettings() {
             maxLength={MAX_NAME_LENGTH}
             placeholder="Name, e.g. MacBook or iPhone"
             style={styles.input}
-            disabled={busy}
+            disabled={busy || loading}
           />
+          {/* Adding waits for the first load: a list that arrived after the new
+              passkey would otherwise replace the list it was added to. */}
           <button
             onClick={handleAdd}
-            disabled={busy}
-            style={{ ...styles.primaryBtn, ...(busy ? styles.primaryBtnDisabled : {}) }}
+            disabled={busy || loading}
+            style={{ ...styles.primaryBtn, ...(busy || loading ? styles.primaryBtnDisabled : {}) }}
           >
             {busy ? 'Waiting for passkey…' : 'Add a passkey'}
           </button>

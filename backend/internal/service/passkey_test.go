@@ -14,7 +14,12 @@ import (
 	"github.com/descope/virtualwebauthn"
 )
 
-type fakePasskeys struct{ keys []*domain.Passkey }
+type fakePasskeys struct {
+	keys []*domain.Passkey
+	// beforeRecordUse runs just before a sign-in writes back, standing in for
+	// a concurrent request that lands between the lookup and the write.
+	beforeRecordUse func()
+}
 
 func (f *fakePasskeys) Create(p *domain.Passkey) error {
 	for _, k := range f.keys {
@@ -47,9 +52,12 @@ func (f *fakePasskeys) GetByCredentialID(id []byte) (*domain.Passkey, error) {
 	return nil, appErrors.ErrNotFound
 }
 
-func (f *fakePasskeys) RecordUse(id string, record []byte, synced bool, at time.Time) error {
+func (f *fakePasskeys) RecordUse(id string, oldRecord, record []byte, synced bool, at time.Time) error {
+	if f.beforeRecordUse != nil {
+		f.beforeRecordUse()
+	}
 	for _, k := range f.keys {
-		if k.ID == id {
+		if k.ID == id && bytes.Equal(k.Record, oldRecord) {
 			k.Record, k.Synced, k.LastUsedAt = record, synced, &at
 			return nil
 		}
@@ -220,6 +228,31 @@ func TestPasskeySignInRejects(t *testing.T) {
 			id, resp := f.assert(t, rp, authr, cred)
 			if _, err := f.svc.FinishLogin(id, []byte(resp)); !errors.Is(err, ErrPasskeyRejected) {
 				t.Fatalf("err = %v, want ErrPasskeyRejected", err)
+			}
+		})
+	}
+}
+
+// A sign-in whose passkey changes or disappears after it was checked must not
+// write back an older counter or hand out a session for a revoked key.
+func TestPasskeySignInLosesRaceSafely(t *testing.T) {
+	cases := map[string]func(f *passkeyFixture){
+		"deleted meanwhile": func(f *passkeyFixture) { f.keys.keys = nil },
+		"counter moved meanwhile": func(f *passkeyFixture) {
+			f.keys.keys[0].Record = append([]byte(nil), "newer record"...)
+		},
+	}
+	for name, interfere := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newPasskeyFixture(t)
+			authr, cred := f.register(t, "user-owner")
+			f.keys.beforeRecordUse = func() { interfere(f) }
+
+			cred.Counter = 1
+			id, resp := f.assert(t, testRP, authr, cred)
+			got, err := f.svc.FinishLogin(id, []byte(resp))
+			if !errors.Is(err, ErrPasskeyRejected) || got != nil {
+				t.Fatalf("got %+v, err = %v, want ErrPasskeyRejected", got, err)
 			}
 		})
 	}

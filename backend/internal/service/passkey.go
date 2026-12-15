@@ -7,9 +7,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"job-tracker-backend/internal/domain"
+	appErrors "job-tracker-backend/pkg/errors"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -36,7 +36,7 @@ type passkeyStore interface {
 	Create(p *domain.Passkey) error
 	ListByUser(userID string) ([]domain.Passkey, error)
 	GetByCredentialID(credentialID []byte) (*domain.Passkey, error)
-	RecordUse(id string, record []byte, synced bool, at time.Time) error
+	RecordUse(id string, oldRecord, record []byte, synced bool, at time.Time) error
 	Delete(userID, id string) error
 }
 
@@ -81,7 +81,7 @@ type Ceremony struct {
 func (s *PasskeyService) BeginRegistration(userID string) (*Ceremony, error) {
 	pu, err := s.loadUser(userID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("load passkey user: %w", err)
 	}
 	// Exclusions stop the same authenticator registering twice.
 	creation, session, err := s.wa.BeginRegistration(pu,
@@ -91,7 +91,7 @@ func (s *PasskeyService) BeginRegistration(userID string) (*Ceremony, error) {
 	}
 	id, err := s.ceremonies.put(ceremony{session: *session, userID: userID, register: true})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("hold registration: %w", err)
 	}
 	return &Ceremony{ID: id, Options: creation.Response}, nil
 }
@@ -108,7 +108,7 @@ func (s *PasskeyService) FinishRegistration(userID, ceremonyID, name string, res
 	}
 	pu, err := s.loadUser(userID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("load passkey user: %w", err)
 	}
 	cred, err := s.wa.CreateCredential(pu, c.session, parsed)
 	if err != nil {
@@ -141,7 +141,7 @@ func (s *PasskeyService) BeginLogin() (*Ceremony, error) {
 	}
 	id, err := s.ceremonies.put(ceremony{session: *session})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("hold sign-in: %w", err)
 	}
 	return &Ceremony{ID: id, Options: assertion.Response}, nil
 }
@@ -173,9 +173,19 @@ func (s *PasskeyService) FinishLogin(ceremonyID string, response []byte) (*domai
 		}
 		pu, err := s.loadUser(p.UserID)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("load passkey user: %w", err)
 		}
-		key, owner = p, pu.user
+		// Keep the row from the same read the library validates against: its
+		// record is what RecordUse expects to replace.
+		for i := range pu.keys {
+			if pu.keys[i].ID == p.ID {
+				key = &pu.keys[i]
+			}
+		}
+		if key == nil {
+			return nil, errors.New("credential removed during sign-in")
+		}
+		owner = pu.user
 		return pu, nil
 	}
 	_, cred, err := s.wa.ValidatePasskeyLogin(findOwner, c.session, parsed)
@@ -190,14 +200,22 @@ func (s *PasskeyService) FinishLogin(ceremonyID string, response []byte) (*domai
 
 	resp, err := s.sessions.SignIn(owner)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("sign in passkey owner: %w", err)
 	}
 	record, err := cred.MarshalMsg(nil)
 	if err != nil {
 		return nil, fmt.Errorf("encode credential: %w", err)
 	}
-	// The new counter must be stored, or the next sign-in can't detect a clone.
-	if err := s.keys.RecordUse(key.ID, record, cred.Flags.BackupState, s.now()); err != nil {
+	// The new counter must be stored, or the next sign-in can't detect a
+	// clone. The write only lands if the row still holds the record this
+	// sign-in checked against: if a concurrent sign-in moved the counter on,
+	// or the passkey was deleted meanwhile, this one fails rather than roll
+	// the counter back or sign in with a revoked key.
+	err = s.keys.RecordUse(key.ID, key.Record, record, cred.Flags.BackupState, s.now())
+	if errors.Is(err, appErrors.ErrNotFound) {
+		return nil, fmt.Errorf("%w: passkey changed or removed during sign-in", ErrPasskeyRejected)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("record passkey use: %w", err)
 	}
 	return resp, nil
@@ -205,24 +223,30 @@ func (s *PasskeyService) FinishLogin(ceremonyID string, response []byte) (*domai
 
 func (s *PasskeyService) List(userID string) ([]domain.Passkey, error) {
 	keys, err := s.keys.ListByUser(userID)
+	if err != nil {
+		return nil, fmt.Errorf("list passkeys: %w", err)
+	}
 	if keys == nil {
 		keys = []domain.Passkey{}
 	}
-	return keys, err
+	return keys, nil
 }
 
 func (s *PasskeyService) Delete(userID, id string) error {
-	return s.keys.Delete(userID, id)
+	if err := s.keys.Delete(userID, id); err != nil {
+		return fmt.Errorf("delete passkey: %w", err)
+	}
+	return nil
 }
 
 func (s *PasskeyService) loadUser(userID string) (*passkeyUser, error) {
 	user, err := s.users.GetByID(userID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("get user: %w", err)
 	}
 	keys, err := s.keys.ListByUser(userID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list passkeys: %w", err)
 	}
 	creds := make([]webauthn.Credential, 0, len(keys))
 	for _, k := range keys {
@@ -232,7 +256,7 @@ func (s *PasskeyService) loadUser(userID string) (*passkeyUser, error) {
 		}
 		creds = append(creds, c)
 	}
-	return &passkeyUser{user: user, creds: creds}, nil
+	return &passkeyUser{user: user, keys: keys, creds: creds}, nil
 }
 
 func passkeyName(name string) string {
@@ -240,9 +264,12 @@ func passkeyName(name string) string {
 	if name == "" {
 		return "Passkey"
 	}
-	for utf8.RuneCountInString(name) > domain.MaxPasskeyNameLength {
-		_, size := utf8.DecodeLastRuneInString(name)
-		name = name[:len(name)-size]
+	runes := 0
+	for i := range name { // i steps from rune to rune
+		if runes == domain.MaxPasskeyNameLength {
+			return name[:i]
+		}
+		runes++
 	}
 	return name
 }
@@ -251,6 +278,7 @@ func passkeyName(name string) string {
 // stored on each passkey is the user's ID, which identifies them on sign-in.
 type passkeyUser struct {
 	user  *domain.User
+	keys  []domain.Passkey // the rows creds were decoded from, same order
 	creds []webauthn.Credential
 }
 
