@@ -123,6 +123,17 @@ func (s *AuthService) findUser(email string) (*domain.User, error) {
 	return nil, appErrors.ErrNotFound
 }
 
+// SignIn issues a session for a user who proved who they are some other way
+// than OAuth (a passkey). The allow-list is checked again here, not just when
+// the account was made: taking an email off ALLOWED_EMAILS must also lock out
+// any passkeys registered under it.
+func (s *AuthService) SignIn(user *domain.User) (*domain.AuthResponse, error) {
+	if !s.allowedEmails[canonicalEmail(user.Email)] {
+		return nil, ErrEmailNotAllowed
+	}
+	return s.buildAuthResponse(user)
+}
+
 func (s *AuthService) Me(userID string) (*domain.AuthUser, error) {
 	user, err := s.userRepo.GetByID(userID)
 	if err != nil {

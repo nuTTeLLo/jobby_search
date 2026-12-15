@@ -182,6 +182,10 @@ Supports SSE and Stdio transports. SSE enabled by default (`ENABLE_SSE=1`).
 | GET | `/api/auth/{google,github}/start` | Begin OAuth sign-in (browser navigation, not XHR) |
 | GET | `/api/auth/{google,github}/callback` | Provider redirects here; redirects on to `FRONTEND_URL/auth/callback#token=<jwt>` |
 | GET | `/api/auth/me` | Current user (`{id, email}`) |
+| POST | `/api/auth/passkey/login/{begin,finish}` | Passkey sign-in (public); finish returns `{token, user}` |
+| GET | `/api/auth/passkeys` | The signed-in user's passkeys |
+| POST | `/api/auth/passkeys/register/{begin,finish}` | Add a passkey (signed in) |
+| DELETE | `/api/auth/passkeys/:id` | Remove a passkey |
 | GET | `/health` | Health check |
 
 Sign-in is OAuth only (Google, GitHub); there are no passwords. A successful sign-in
@@ -190,6 +194,15 @@ own token from `JWT_SECRET` (the board scrape, the job-search sweeps) is unaffec
 A provider's verified emails (GitHub: all of them, primary first) are checked against
 `ALLOWED_EMAILS` and matched to an existing user by email. Gmail aliases fold into the
 base inbox first (`nuttello+dev@gmail.com` → `nuttello@gmail.com`).
+
+Passkeys (WebAuthn, `go-webauthn`) are the other way in. They are added on the Profile
+page while signed in, so they never create users, then sign in on their own from the
+login page (discoverable credentials, user verification required). Each passkey sign-in
+re-checks `ALLOWED_EMAILS`, so taking an email off the list locks its passkeys out too.
+The relying party is `FRONTEND_URL`'s host (prod: the `job-tracker` tailnet hostname;
+dev: `localhost`, so not `DEV_HOST`). A passkey only works on that hostname: moving the
+frontend to another orphans every passkey. Begun ceremonies are held in memory for five
+minutes (one backend pod; a restart only cancels sign-ins mid-way).
 
 ### MCP Server API (Port 9423)
 

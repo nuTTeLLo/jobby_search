@@ -38,7 +38,7 @@ func main() {
 	}
 
 	// Migrate with user_id nullable first to allow backfill
-	if err := db.AutoMigrate(&domain.User{}, &domain.Job{}, &domain.Attachment{}, &domain.DiscoveredJob{}, &domain.Profile{}); err != nil {
+	if err := db.AutoMigrate(&domain.User{}, &domain.Job{}, &domain.Attachment{}, &domain.DiscoveredJob{}, &domain.Profile{}, &domain.Passkey{}); err != nil {
 		log.Fatalf("Failed to migrate database: %v", err)
 	}
 
@@ -81,6 +81,11 @@ func main() {
 		log.Print("Warning: no OAuth provider configured (GOOGLE_CLIENT_ID / GITHUB_CLIENT_ID); nobody can sign in")
 	}
 	authService := service.NewAuthService(userRepo, providers, cfg.AllowedEmails, cfg.JWTSecret, cfg.JWTExpiration)
+	webAuthn, err := auth.NewWebAuthn(cfg.FrontendURL)
+	if err != nil {
+		log.Fatalf("Failed to configure passkeys: %v", err)
+	}
+	passkeyService := service.NewPasskeyService(webAuthn, userRepo, repository.NewPasskeyRepository(db), authService)
 	discoveredService := service.NewDiscoveredJobService(discoveredRepo, profileRepo)
 	profileService := service.NewProfileService(profileRepo)
 	fitService := service.NewFitService(profileRepo, fit.NewFetcher(), fit.NewScorer(cfg.FitClaudeBin, cfg.FitModel, cfg.FitEffort))
@@ -90,6 +95,7 @@ func main() {
 	discoveredHandler := handler.NewDiscoveredJobHandler(discoveredService)
 	profileHandler := handler.NewProfileHandler(profileService)
 	fitHandler := handler.NewFitHandler(fitService)
+	passkeyHandler := handler.NewPasskeyHandler(passkeyService)
 
 	authMW := appMiddleware.Authenticate(cfg.JWTSecret)
 
@@ -111,6 +117,7 @@ func main() {
 
 	// Public auth routes
 	r.Mount("/api/auth", authHandler.PublicRoutes())
+	r.Mount("/api/auth/passkey/login", passkeyHandler.LoginRoutes())
 
 	// Viewing an attachment in a browser tab is a plain navigation, which can
 	// carry no Authorization header, so this route authenticates itself from a
@@ -121,6 +128,7 @@ func main() {
 	r.Group(func(r chi.Router) {
 		r.Use(authMW)
 		r.Get("/api/auth/me", authHandler.Me)
+		r.Mount("/api/auth/passkeys", passkeyHandler.Routes())
 		r.Mount("/api/jobs", jobHandler.Routes())
 		r.Mount("/api/jobs/{id}/attachments", attachmentHandler.Routes())
 		r.Mount("/api/discovered-jobs", discoveredHandler.Routes())

@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 
 export const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8080';
 
@@ -222,6 +223,42 @@ export const fetchMe = async (token) => {
     headers: { Authorization: `Bearer ${token}` },
   });
   return res.data.data;
+};
+
+// Passkeys. Each ceremony is begin (server sends a challenge) → browser prompt
+// (Touch ID, a phone, a security key) → finish (server checks the signature).
+// The browser step throws a DOMException-style error, e.g. NotAllowedError when
+// the user cancels; the server answers errors as { error: '<code>' }.
+export const signInWithPasskey = async () => {
+  const begin = await api.post('/api/auth/passkey/login/begin');
+  const { ceremony_id: ceremonyId, options } = begin.data.data;
+  const credential = await startAuthentication({ optionsJSON: options });
+  const finish = await api.post('/api/auth/passkey/login/finish', {
+    ceremony_id: ceremonyId,
+    credential,
+  });
+  return finish.data.data;
+};
+
+export const getPasskeys = async () => {
+  const response = await api.get('/api/auth/passkeys');
+  return response.data.data || [];
+};
+
+export const registerPasskey = async (name) => {
+  const begin = await api.post('/api/auth/passkeys/register/begin');
+  const { ceremony_id: ceremonyId, options } = begin.data.data;
+  const credential = await startRegistration({ optionsJSON: options });
+  const finish = await api.post('/api/auth/passkeys/register/finish', {
+    ceremony_id: ceremonyId,
+    name,
+    credential,
+  });
+  return finish.data.data;
+};
+
+export const deletePasskey = async (id) => {
+  await api.delete(`/api/auth/passkeys/${id}`);
 };
 
 export default api;

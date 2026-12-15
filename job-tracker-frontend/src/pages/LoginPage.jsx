@@ -1,5 +1,8 @@
-import { useSearchParams } from 'react-router-dom';
-import { oauthStartUrl } from '../services/api';
+import { useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { browserSupportsWebAuthn } from '@simplewebauthn/browser';
+import { oauthStartUrl, signInWithPasskey } from '../services/api';
+import { useAuth } from '../contexts/AuthContext';
 
 const ERROR_MESSAGES = {
   cancelled: 'Sign-in was cancelled.',
@@ -9,6 +12,19 @@ const ERROR_MESSAGES = {
   no_verified_email: 'Your account has no verified email address.',
   unknown_provider: 'That sign-in option is not available.',
   failed: 'Sign-in failed. Please try again.',
+  passkey_rejected: 'That passkey was not accepted. It may have been removed from Job Tracker.',
+  passkey_expired: 'Passkey sign-in took too long. Please try again.',
+  passkey_busy: 'Too many sign-ins are in progress. Please try again in a few minutes.',
+};
+
+// Maps a failed passkey sign-in to an ERROR_MESSAGES key, or null when the
+// user simply closed the browser's prompt.
+const passkeyErrorCode = (error) => {
+  if (error.name === 'NotAllowedError' || error.name === 'AbortError') return null;
+  const code = error.response?.data?.error;
+  if (code === 'not_allowed') return 'not_allowed';
+  if (code === 'rejected' || code === 'expired' || code === 'busy') return `passkey_${code}`;
+  return 'failed';
 };
 
 const PROVIDERS = [
@@ -18,8 +34,26 @@ const PROVIDERS = [
 
 export default function LoginPage() {
   const [params] = useSearchParams();
-  const errorCode = params.get('error');
+  const { login } = useAuth();
+  const navigate = useNavigate();
+  const [passkeyError, setPasskeyError] = useState(null);
+  const [signingIn, setSigningIn] = useState(false);
+
+  const errorCode = passkeyError || params.get('error');
   const error = errorCode && (ERROR_MESSAGES[errorCode] || ERROR_MESSAGES.failed);
+
+  const handlePasskey = async () => {
+    setPasskeyError(null);
+    setSigningIn(true);
+    try {
+      const { token, user } = await signInWithPasskey();
+      login(token, user);
+      navigate('/', { replace: true });
+    } catch (err) {
+      setPasskeyError(passkeyErrorCode(err));
+      setSigningIn(false);
+    }
+  };
 
   return (
     <div style={styles.container}>
@@ -27,6 +61,19 @@ export default function LoginPage() {
         <h2 style={styles.title}>Job Tracker</h2>
         <p style={styles.subtitle}>Sign in to your account</p>
         {error && <div style={styles.error}>{error}</div>}
+        {browserSupportsWebAuthn() && (
+          <>
+            <button
+              type="button"
+              style={{ ...styles.button, ...(signingIn ? styles.buttonBusy : {}) }}
+              onClick={handlePasskey}
+              disabled={signingIn}
+            >
+              {signingIn ? 'Waiting for passkey…' : 'Sign in with a passkey'}
+            </button>
+            <div style={styles.divider}>or</div>
+          </>
+        )}
         {PROVIDERS.map(({ id, label }) => (
           <a key={id} style={styles.button} href={oauthStartUrl(id)}>
             {label}
@@ -87,5 +134,16 @@ const styles = {
     textDecoration: 'none',
     boxSizing: 'border-box',
     marginTop: '12px',
+    cursor: 'pointer',
+  },
+  buttonBusy: {
+    opacity: 0.6,
+    cursor: 'default',
+  },
+  divider: {
+    margin: '16px 0 4px',
+    fontSize: '13px',
+    color: '#6c757d',
+    textAlign: 'center',
   },
 };
