@@ -23,6 +23,10 @@ const formatDate = (value) => (value ? new Date(value).toLocaleString() : 'Never
 export default function PasskeySettings() {
   const [passkeys, setPasskeys] = useState([]);
   const [loading, setLoading] = useState(true);
+  // Why the list failed to load. While set, the list is unknown, not empty.
+  const [listError, setListError] = useState(null);
+  // Bumped by Retry to run the load effect again.
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
@@ -31,11 +35,34 @@ export default function PasskeySettings() {
   const supported = browserSupportsWebAuthn();
 
   useEffect(() => {
+    // A response for a run that has since been cleaned up (StrictMode's extra
+    // run in dev, or a superseded retry) must not overwrite newer state.
+    let active = true;
     getPasskeys()
-      .then(setPasskeys)
-      .catch((error) => setMessage({ text: 'Failed to load passkeys: ' + error.message, type: 'error' }))
-      .finally(() => setLoading(false));
-  }, []);
+      .then((list) => {
+        if (!active) return;
+        setPasskeys(list);
+        setListError(null);
+      })
+      .catch((error) => {
+        if (active) setListError(error.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadAttempt]);
+
+  const handleRetry = () => {
+    setLoading(true);
+    setLoadAttempt((n) => n + 1);
+  };
+
+  // Adding appends to the list, so it needs a complete one: not before the
+  // first load settles, and not after it failed.
+  const canAdd = !busy && !loading && !listError;
 
   const handleAdd = async () => {
     setBusy(true);
@@ -94,6 +121,13 @@ export default function PasskeySettings() {
 
       {loading ? (
         <div style={styles.meta}>Loading...</div>
+      ) : listError ? (
+        <div style={styles.listError}>
+          <span>Failed to load passkeys: {listError}</span>
+          <button onClick={handleRetry} style={styles.secondaryBtn}>
+            Retry
+          </button>
+        </div>
       ) : passkeys.length === 0 ? (
         <div style={styles.meta}>No passkeys yet.</div>
       ) : (
@@ -129,14 +163,12 @@ export default function PasskeySettings() {
             maxLength={MAX_NAME_LENGTH}
             placeholder="Name, e.g. MacBook or iPhone"
             style={styles.input}
-            disabled={busy || loading}
+            disabled={!canAdd}
           />
-          {/* Adding waits for the first load: a list that arrived after the new
-              passkey would otherwise replace the list it was added to. */}
           <button
             onClick={handleAdd}
-            disabled={busy || loading}
-            style={{ ...styles.primaryBtn, ...(busy || loading ? styles.primaryBtnDisabled : {}) }}
+            disabled={!canAdd}
+            style={{ ...styles.primaryBtn, ...(canAdd ? {} : styles.primaryBtnDisabled) }}
           >
             {busy ? 'Waiting for passkey…' : 'Add a passkey'}
           </button>
@@ -171,6 +203,14 @@ const styles = {
     borderRadius: '4px',
     marginBottom: '16px',
     fontSize: '14px',
+  },
+  listError: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '12px',
+    fontSize: '14px',
+    color: '#721c24',
+    marginBottom: '16px',
   },
   list: {
     listStyle: 'none',
