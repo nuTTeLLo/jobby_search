@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 
 export const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8080';
 
@@ -21,7 +22,9 @@ const api = axios.create({
 
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('token');
-  if (token) {
+  // A caller that passes its own token (fetchMe, checking a brand-new one)
+  // keeps it: the stored token may belong to the session being replaced.
+  if (token && !config.headers.Authorization) {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
@@ -30,7 +33,12 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
+    // Sign out only if the rejected token is the current one. A late 401 for
+    // a token that has since been replaced (here or in another tab, which
+    // every tab follows) must not end the newer session.
+    const sent = error.config?.headers?.Authorization;
+    const current = localStorage.getItem('token');
+    if (error.response?.status === 401 && (!current || sent === `Bearer ${current}`)) {
       localStorage.removeItem('token');
       localStorage.removeItem('user');
       window.location.href = '/login';
@@ -222,6 +230,50 @@ export const fetchMe = async (token) => {
     headers: { Authorization: `Bearer ${token}` },
   });
   return res.data.data;
+};
+
+// Passkeys. Each ceremony is begin (server sends a challenge) → browser prompt
+// (Touch ID, a phone, a security key) → finish (server checks the signature).
+// The browser step throws a DOMException-style error, e.g. NotAllowedError when
+// the user cancels; the server answers errors as { error: '<code>' }.
+//
+// isCurrent says whether the caller still wants this ceremony. It is checked
+// once the challenge arrives, before the browser prompt opens: opening a
+// prompt cancels any other, so an abandoned attempt must not open one.
+const abandoned = () => new DOMException('passkey attempt superseded', 'AbortError');
+
+export const signInWithPasskey = async ({ isCurrent = () => true } = {}) => {
+  const begin = await api.post('/api/auth/passkey/login/begin');
+  const { ceremony_id: ceremonyId, options } = begin.data.data;
+  if (!isCurrent()) throw abandoned();
+  const credential = await startAuthentication({ optionsJSON: options });
+  const finish = await api.post('/api/auth/passkey/login/finish', {
+    ceremony_id: ceremonyId,
+    credential,
+  });
+  return finish.data.data;
+};
+
+export const getPasskeys = async () => {
+  const response = await api.get('/api/auth/passkeys');
+  return response.data.data || [];
+};
+
+export const registerPasskey = async (name, { isCurrent = () => true } = {}) => {
+  const begin = await api.post('/api/auth/passkeys/register/begin');
+  const { ceremony_id: ceremonyId, options } = begin.data.data;
+  if (!isCurrent()) throw abandoned();
+  const credential = await startRegistration({ optionsJSON: options });
+  const finish = await api.post('/api/auth/passkeys/register/finish', {
+    ceremony_id: ceremonyId,
+    name,
+    credential,
+  });
+  return finish.data.data;
+};
+
+export const deletePasskey = async (id) => {
+  await api.delete(`/api/auth/passkeys/${id}`);
 };
 
 export default api;

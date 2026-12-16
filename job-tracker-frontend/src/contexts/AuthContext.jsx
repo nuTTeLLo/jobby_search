@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useCallback } from 'react';
+import { createContext, useContext, useState, useCallback, useEffect } from 'react';
 
 const AuthContext = createContext(null);
 
@@ -14,6 +14,27 @@ export function AuthProvider({ children }) {
     localStorage.setItem('user', JSON.stringify(newUser));
     setToken(newToken);
     setUser(newUser);
+  }, []);
+
+  // API calls read the token from localStorage, which every tab shares. When
+  // another tab signs in or out, follow it, so this tab acts as the account
+  // it shows rather than showing one account while calling as another.
+  useEffect(() => {
+    const sync = (event) => {
+      if (event.storageArea !== localStorage) return;
+      if (event.key !== null && event.key !== 'token' && event.key !== 'user') return;
+      const t = localStorage.getItem('token');
+      const u = localStorage.getItem('user');
+      if (t && u) {
+        setToken(t);
+        setUser(JSON.parse(u));
+      } else {
+        setToken(null);
+        setUser(null);
+      }
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
   }, []);
 
   const logout = useCallback(() => {

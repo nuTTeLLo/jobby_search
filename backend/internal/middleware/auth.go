@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"job-tracker-backend/internal/auth"
 	"job-tracker-backend/pkg/response"
@@ -13,6 +14,10 @@ import (
 type contextKey string
 
 const UserIDKey contextKey = "userID"
+
+// SignedInAtKey holds when the request's session token was issued, i.e. when
+// the user last proved who they are.
+const SignedInAtKey contextKey = "signedInAt"
 
 func Authenticate(jwtSecret string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -40,6 +45,9 @@ func Authenticate(jwtSecret string) func(http.Handler) http.Handler {
 			}
 
 			ctx := context.WithValue(r.Context(), UserIDKey, claims.UserID)
+			if claims.IssuedAt != nil {
+				ctx = context.WithValue(ctx, SignedInAtKey, claims.IssuedAt.Time)
+			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
@@ -48,4 +56,11 @@ func Authenticate(jwtSecret string) func(http.Handler) http.Handler {
 func UserIDFromContext(ctx context.Context) string {
 	id, _ := ctx.Value(UserIDKey).(string)
 	return id
+}
+
+// SignedInAtFromContext is when the session token was issued; the zero time
+// if the token carried no issue time.
+func SignedInAtFromContext(ctx context.Context) time.Time {
+	t, _ := ctx.Value(SignedInAtKey).(time.Time)
+	return t
 }

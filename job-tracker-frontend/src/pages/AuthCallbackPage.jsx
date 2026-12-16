@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { fetchMe } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
+import { takeAfterLogin } from '../services/afterLogin';
 
 // The backend redirects here after Google/GitHub sign-in, with our own JWT in
 // the URL fragment (#token=...). Fragments never reach a server, so the token
@@ -28,7 +29,7 @@ export default function AuthCallbackPage() {
     fetchMe(token)
       .then((user) => {
         login(token, user);
-        navigate('/', { replace: true });
+        navigate(takeAfterLogin(), { replace: true });
       })
       .catch(() => navigate('/login?error=failed', { replace: true }));
   }, [login, navigate]);

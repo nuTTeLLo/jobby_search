@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import AppHeader from '../components/AppHeader';
+import PasskeySettings from '../components/PasskeySettings';
 import { getProfile, updateProfile } from '../services/api';
 
 // Mirrors domain.MaxFitProfileLength in the backend.
@@ -161,6 +162,9 @@ export default function ProfilePage() {
             </div>
           </>
         )}
+
+        {/* Signing in again leaves this page; ask before dropping unsaved edits. */}
+        <PasskeySettings hasUnsavedChanges={dirty} />
       </main>
     </div>
   );
