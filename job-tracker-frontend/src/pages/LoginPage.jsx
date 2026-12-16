@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { browserSupportsWebAuthn } from '@simplewebauthn/browser';
+import { browserSupportsWebAuthn, WebAuthnAbortService } from '@simplewebauthn/browser';
 import { oauthStartUrl, signInWithPasskey } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { takeAfterLogin } from '../services/afterLogin';
@@ -39,12 +39,14 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const [passkeyError, setPasskeyError] = useState(null);
   const [signingIn, setSigningIn] = useState(false);
-  // Numbers each sign-in attempt; unmounting bumps it too. A result is only
-  // acted on if its attempt is still the latest, so a slow sign-in finishing
-  // after the user left this page can't replace a newer session.
+  // Numbers each sign-in attempt; unmounting bumps it too. An attempt only
+  // opens its prompt, and its result is only acted on, while it is still the
+  // latest, so a slow one can't interrupt or replace a newer sign-in.
   const attempt = useRef(0);
   useEffect(() => () => {
     attempt.current += 1;
+    // Leaving the page closes its prompt, if one is open.
+    WebAuthnAbortService.cancelCeremony();
   }, []);
 
   const errorCode = passkeyError || params.get('error');
@@ -55,7 +57,7 @@ export default function LoginPage() {
     setPasskeyError(null);
     setSigningIn(true);
     try {
-      const { token, user } = await signInWithPasskey();
+      const { token, user } = await signInWithPasskey({ isCurrent: () => mine === attempt.current });
       if (mine !== attempt.current) return;
       login(token, user);
       navigate(takeAfterLogin(), { replace: true });

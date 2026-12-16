@@ -260,8 +260,11 @@ pg_restore -h localhost -U jobuser -d jobtracker -c jobtracker_backup.dump
 # Or use scripts
 ./scripts/backup.sh
 ./scripts/restore.sh backups/jobtracker_20240220.dump
-# A restore also brings back passkeys removed since the dump: check Profile → Passkeys
-# afterwards and remove any that should stay gone.
+# Passkeys are sign-in grants, so a restore needs care with them. It brings back
+# passkeys removed since the dump: check Profile → Passkeys afterwards and remove any
+# that should stay gone. And `-c` only drops tables the dump contains, so restoring a
+# dump taken before passkeys existed leaves the current ones in place: restore into a
+# fresh database, or `TRUNCATE passkeys` first.
 
 # Docker (if pg_dump not installed)
 docker exec -it job-tracker-db pg_dump -U jobuser -d jobtracker -Fc -f /tmp/backup.dump

@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { browserSupportsWebAuthn } from '@simplewebauthn/browser';
+import { browserSupportsWebAuthn, WebAuthnAbortService } from '@simplewebauthn/browser';
 import { deletePasskey, getPasskeys, registerPasskey } from '../services/api';
 import { rememberAfterLogin } from '../services/afterLogin';
 
@@ -41,6 +41,16 @@ export default function PasskeySettings() {
   const [removing, setRemoving] = useState(() => new Set());
   const supported = browserSupportsWebAuthn();
   const navigate = useNavigate();
+  // False once unmounted: a registration still in flight then neither opens
+  // its prompt nor touches state, and an open prompt is closed.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      WebAuthnAbortService.cancelCeremony();
+    };
+  }, []);
 
   // Sign in again (any method) and come back here to add the passkey.
   const handleReauth = () => {
@@ -82,7 +92,8 @@ export default function PasskeySettings() {
     setBusy(true);
     setMessage(null);
     try {
-      const added = await registerPasskey(name.trim());
+      const added = await registerPasskey(name.trim(), { isCurrent: () => mounted.current });
+      if (!mounted.current) return;
       setPasskeys((current) => [...current, added]);
       setName('');
       setMessage({ text: `Passkey "${added.name}" added`, type: 'success' });
