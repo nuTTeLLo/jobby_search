@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { browserSupportsWebAuthn } from '@simplewebauthn/browser';
 import { deletePasskey, getPasskeys, registerPasskey } from '../services/api';
+import { rememberAfterLogin } from '../services/afterLogin';
 
 // Mirrors domain.MaxPasskeyNameLength in the backend.
 const MAX_NAME_LENGTH = 100;
@@ -11,10 +13,15 @@ const describeError = (error) => {
     return 'This device already has a passkey for Job Tracker.';
   }
   const code = error.response?.data?.error;
+  if (code === 'reauth_required') return REAUTH_MESSAGE;
   if (code === 'expired') return 'That took too long. Please try again.';
   if (code === 'rejected') return 'The passkey could not be verified.';
   return 'Something went wrong: ' + (code || error.message);
 };
+
+// Shown when the server refuses to add a passkey to an old session.
+const REAUTH_MESSAGE =
+  'For security, adding a passkey needs a sign-in from the last 10 minutes. Sign in again, then add it.';
 
 const formatDate = (value) => (value ? new Date(value).toLocaleString() : 'Never');
 
@@ -33,6 +40,13 @@ export default function PasskeySettings() {
   // IDs whose removal is in flight, so a double click sends one DELETE.
   const [removing, setRemoving] = useState(() => new Set());
   const supported = browserSupportsWebAuthn();
+  const navigate = useNavigate();
+
+  // Sign in again (any method) and come back here to add the passkey.
+  const handleReauth = () => {
+    rememberAfterLogin('/profile');
+    navigate('/login');
+  };
 
   useEffect(() => {
     // A response for a run that has since been cleaned up (StrictMode's extra
@@ -116,6 +130,11 @@ export default function PasskeySettings() {
           }}
         >
           {message.text}
+          {message.text === REAUTH_MESSAGE && (
+            <button onClick={handleReauth} style={{ ...styles.secondaryBtn, marginLeft: '12px' }}>
+              Sign in again
+            </button>
+          )}
         </div>
       )}
 

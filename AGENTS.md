@@ -199,6 +199,10 @@ Passkeys (WebAuthn, `go-webauthn`) are the other way in. They are added on the P
 page while signed in, so they never create users, then sign in on their own from the
 login page (discoverable credentials, user verification required). Each passkey sign-in
 re-checks `ALLOWED_EMAILS`, so taking an email off the list locks its passkeys out too.
+Adding a passkey needs a session issued in the last 10 minutes (the JWT's `iat`); an
+older one gets 403 `reauth_required` and the Profile page sends the user to sign in
+again, then back. A passkey outlives the session that adds it, so a stolen token must
+not be enough to plant one.
 The relying party is `FRONTEND_URL`'s host (prod: the `job-tracker` tailnet hostname;
 dev: `localhost`, so not `DEV_HOST`). A passkey only works on that hostname: moving the
 frontend to another orphans every passkey. Begun ceremonies are held in memory for five
@@ -256,6 +260,8 @@ pg_restore -h localhost -U jobuser -d jobtracker -c jobtracker_backup.dump
 # Or use scripts
 ./scripts/backup.sh
 ./scripts/restore.sh backups/jobtracker_20240220.dump
+# A restore also brings back passkeys removed since the dump: check Profile → Passkeys
+# afterwards and remove any that should stay gone.
 
 # Docker (if pg_dump not installed)
 docker exec -it job-tracker-db pg_dump -U jobuser -d jobtracker -Fc -f /tmp/backup.dump

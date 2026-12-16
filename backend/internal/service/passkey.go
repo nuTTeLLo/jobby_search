@@ -23,10 +23,18 @@ var (
 	ErrPasskeyRejected = errors.New("passkey not accepted")
 	// ErrBusy means too many sign-ins are half finished to start another.
 	ErrBusy = errors.New("too many passkey requests in progress")
+	// ErrReauthRequired means the session is too old to add a passkey: the
+	// user must sign in again first.
+	ErrReauthRequired = errors.New("recent sign-in required")
 )
 
 const (
-	ceremonyTTL = 5 * time.Minute
+	// recentSignIn is how fresh a session must be to add a passkey. A passkey
+	// outlives the session that added it, so adding one needs a recent proof
+	// of identity: otherwise a stolen session token, however old, could be
+	// turned into a sign-in that survives its expiry and sign-out.
+	recentSignIn = 10 * time.Minute
+	ceremonyTTL  = 5 * time.Minute
 	// maxCeremonies bounds memory: anyone can start a sign-in, and each one
 	// is held until it finishes or times out.
 	maxCeremonies = 1000
@@ -78,7 +86,12 @@ type Ceremony struct {
 	Options any    `json:"options"`
 }
 
-func (s *PasskeyService) BeginRegistration(userID string) (*Ceremony, error) {
+// BeginRegistration starts adding a passkey for a user whose session began at
+// signedInAt.
+func (s *PasskeyService) BeginRegistration(userID string, signedInAt time.Time) (*Ceremony, error) {
+	if err := s.checkRecentSignIn(signedInAt); err != nil {
+		return nil, err
+	}
 	pu, err := s.loadUser(userID)
 	if err != nil {
 		return nil, fmt.Errorf("load passkey user: %w", err)
@@ -97,7 +110,12 @@ func (s *PasskeyService) BeginRegistration(userID string) (*Ceremony, error) {
 }
 
 // FinishRegistration verifies the new credential and saves it under name.
-func (s *PasskeyService) FinishRegistration(userID, ceremonyID, name string, response []byte) (*domain.Passkey, error) {
+func (s *PasskeyService) FinishRegistration(userID string, signedInAt time.Time, ceremonyID, name string, response []byte) (*domain.Passkey, error) {
+	// Checked again here so the window holds for the whole ceremony, not
+	// just its start.
+	if err := s.checkRecentSignIn(signedInAt); err != nil {
+		return nil, err
+	}
 	c, ok := s.ceremonies.take(ceremonyID)
 	if !ok || !c.register || c.userID != userID {
 		return nil, ErrCeremonyExpired
@@ -257,6 +275,13 @@ func (s *PasskeyService) loadUser(userID string) (*passkeyUser, error) {
 		creds = append(creds, c)
 	}
 	return &passkeyUser{user: user, keys: keys, creds: creds}, nil
+}
+
+func (s *PasskeyService) checkRecentSignIn(signedInAt time.Time) error {
+	if signedInAt.IsZero() || s.now().Sub(signedInAt) > recentSignIn {
+		return ErrReauthRequired
+	}
+	return nil
 }
 
 func passkeyName(name string) string {

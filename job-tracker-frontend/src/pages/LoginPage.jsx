@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { browserSupportsWebAuthn } from '@simplewebauthn/browser';
 import { oauthStartUrl, signInWithPasskey } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
+import { takeAfterLogin } from '../services/afterLogin';
 
 const ERROR_MESSAGES = {
   cancelled: 'Sign-in was cancelled.',
@@ -57,7 +58,7 @@ export default function LoginPage() {
       const { token, user } = await signInWithPasskey();
       if (mine !== attempt.current) return;
       login(token, user);
-      navigate('/', { replace: true });
+      navigate(takeAfterLogin(), { replace: true });
     } catch (err) {
       if (mine !== attempt.current) return;
       setPasskeyError(passkeyErrorCode(err));

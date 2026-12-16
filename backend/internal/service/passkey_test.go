@@ -117,7 +117,7 @@ func (f *passkeyFixture) register(t *testing.T, userID string) (virtualwebauthn.
 	authr := virtualwebauthn.NewAuthenticatorWithOptions(virtualwebauthn.AuthenticatorOptions{UserHandle: []byte(userID)})
 	cred := virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2)
 
-	c, err := f.svc.BeginRegistration(userID)
+	c, err := f.svc.BeginRegistration(userID, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func (f *passkeyFixture) register(t *testing.T, userID string) (virtualwebauthn.
 		t.Fatal(err)
 	}
 	resp := virtualwebauthn.CreateAttestationResponse(testRP, authr, cred, *opts)
-	if _, err := f.svc.FinishRegistration(userID, c.ID, "  My laptop  ", []byte(resp)); err != nil {
+	if _, err := f.svc.FinishRegistration(userID, time.Now(), c.ID, "  My laptop  ", []byte(resp)); err != nil {
 		t.Fatalf("FinishRegistration: %v", err)
 	}
 	authr.AddCredential(cred)
@@ -280,23 +280,23 @@ func TestPasskeyCeremoniesDontCross(t *testing.T) {
 	f := newPasskeyFixture(t)
 
 	// A registration begun by one user can't be finished by another.
-	reg, err := f.svc.BeginRegistration("user-owner")
+	reg, err := f.svc.BeginRegistration("user-owner", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.FinishRegistration("user-other", reg.ID, "", []byte("{}")); !errors.Is(err, ErrCeremonyExpired) {
+	if _, err := f.svc.FinishRegistration("user-other", time.Now(), reg.ID, "", []byte("{}")); !errors.Is(err, ErrCeremonyExpired) {
 		t.Errorf("cross-user finish err = %v", err)
 	}
 
 	// Nor can a registration ceremony be spent on a sign-in.
-	reg, _ = f.svc.BeginRegistration("user-owner")
+	reg, _ = f.svc.BeginRegistration("user-owner", time.Now())
 	if _, err := f.svc.FinishLogin(reg.ID, []byte("{}")); !errors.Is(err, ErrCeremonyExpired) {
 		t.Errorf("register-as-login err = %v", err)
 	}
 
 	// Nor a sign-in ceremony on a registration.
 	login, _ := f.svc.BeginLogin()
-	if _, err := f.svc.FinishRegistration("user-owner", login.ID, "", []byte("{}")); !errors.Is(err, ErrCeremonyExpired) {
+	if _, err := f.svc.FinishRegistration("user-owner", time.Now(), login.ID, "", []byte("{}")); !errors.Is(err, ErrCeremonyExpired) {
 		t.Errorf("login-as-register err = %v", err)
 	}
 }
@@ -305,7 +305,7 @@ func TestPasskeyRegisterExcludesExistingCredentials(t *testing.T) {
 	f := newPasskeyFixture(t)
 	authr, cred := f.register(t, "user-owner")
 
-	c, err := f.svc.BeginRegistration("user-owner")
+	c, err := f.svc.BeginRegistration("user-owner", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,6 +317,34 @@ func TestPasskeyRegisterExcludesExistingCredentials(t *testing.T) {
 		t.Error("an already registered credential should be excluded")
 	}
 	_ = authr
+}
+
+// Adding a passkey needs a session from the last few minutes, checked at both
+// ends of the ceremony; signing in with one doesn't.
+func TestPasskeyRegistrationNeedsRecentSignIn(t *testing.T) {
+	f := newPasskeyFixture(t)
+
+	for name, at := range map[string]time.Time{
+		"old session":   time.Now().Add(-recentSignIn - time.Minute),
+		"no issue time": {},
+	} {
+		if _, err := f.svc.BeginRegistration("user-owner", at); !errors.Is(err, ErrReauthRequired) {
+			t.Errorf("%s: begin err = %v, want ErrReauthRequired", name, err)
+		}
+	}
+
+	// A ceremony begun in time can't be finished once the session has aged out.
+	c, err := f.svc.BeginRegistration("user-owner", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().Add(-recentSignIn - time.Second)
+	if _, err := f.svc.FinishRegistration("user-owner", stale, c.ID, "", []byte("{}")); !errors.Is(err, ErrReauthRequired) {
+		t.Errorf("finish err = %v, want ErrReauthRequired", err)
+	}
+	if len(f.keys.keys) != 0 {
+		t.Errorf("stored %d passkeys", len(f.keys.keys))
+	}
 }
 
 func TestCeremonyStoreExpiryAndCap(t *testing.T) {

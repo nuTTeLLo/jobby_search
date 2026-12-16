@@ -83,7 +83,8 @@ func (h *PasskeyHandler) List(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *PasskeyHandler) BeginRegistration(w http.ResponseWriter, r *http.Request) {
-	c, err := h.service.BeginRegistration(appMiddleware.UserIDFromContext(r.Context()))
+	ctx := r.Context()
+	c, err := h.service.BeginRegistration(appMiddleware.UserIDFromContext(ctx), appMiddleware.SignedInAtFromContext(ctx))
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -96,8 +97,9 @@ func (h *PasskeyHandler) FinishRegistration(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	userID := appMiddleware.UserIDFromContext(r.Context())
-	p, err := h.service.FinishRegistration(userID, req.CeremonyID, req.Name, req.Credential)
+	ctx := r.Context()
+	p, err := h.service.FinishRegistration(appMiddleware.UserIDFromContext(ctx), appMiddleware.SignedInAtFromContext(ctx),
+		req.CeremonyID, req.Name, req.Credential)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -134,6 +136,8 @@ func (h *PasskeyHandler) fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, service.ErrPasskeyRejected):
 		log.Printf("passkey: %v", err)
 		writeJSON(w, http.StatusBadRequest, response.Error("rejected"))
+	case errors.Is(err, service.ErrReauthRequired):
+		writeJSON(w, http.StatusForbidden, response.Error("reauth_required"))
 	case errors.Is(err, service.ErrEmailNotAllowed):
 		writeJSON(w, http.StatusForbidden, response.Error("not_allowed"))
 	case errors.Is(err, service.ErrBusy):
