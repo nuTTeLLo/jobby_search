@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { browserSupportsWebAuthn } from '@simplewebauthn/browser';
 import { oauthStartUrl, signInWithPasskey } from '../services/api';
@@ -38,18 +38,28 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const [passkeyError, setPasskeyError] = useState(null);
   const [signingIn, setSigningIn] = useState(false);
+  // Numbers each sign-in attempt; unmounting bumps it too. A result is only
+  // acted on if its attempt is still the latest, so a slow sign-in finishing
+  // after the user left this page can't replace a newer session.
+  const attempt = useRef(0);
+  useEffect(() => () => {
+    attempt.current += 1;
+  }, []);
 
   const errorCode = passkeyError || params.get('error');
   const error = errorCode && (ERROR_MESSAGES[errorCode] || ERROR_MESSAGES.failed);
 
   const handlePasskey = async () => {
+    const mine = ++attempt.current;
     setPasskeyError(null);
     setSigningIn(true);
     try {
       const { token, user } = await signInWithPasskey();
+      if (mine !== attempt.current) return;
       login(token, user);
       navigate('/', { replace: true });
     } catch (err) {
+      if (mine !== attempt.current) return;
       setPasskeyError(passkeyErrorCode(err));
       setSigningIn(false);
     }
