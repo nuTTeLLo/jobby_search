@@ -163,7 +163,8 @@ export default function ProfilePage() {
           </>
         )}
 
-        <PasskeySettings />
+        {/* Signing in again leaves this page; ask before dropping unsaved edits. */}
+        <PasskeySettings hasUnsavedChanges={dirty} />
       </main>
     </div>
   );

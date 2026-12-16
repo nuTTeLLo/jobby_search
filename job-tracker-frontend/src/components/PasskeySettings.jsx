@@ -27,7 +27,8 @@ const formatDate = (value) => (value ? new Date(value).toLocaleString() : 'Never
 
 // Passkeys registered for signing in. Adding one happens here, while signed
 // in, so only someone who already got past the Google/GitHub allow-list can.
-export default function PasskeySettings() {
+// hasUnsavedChanges: the page has edits that leaving it (to sign in again) would lose.
+export default function PasskeySettings({ hasUnsavedChanges = false }) {
   const [passkeys, setPasskeys] = useState([]);
   const [loading, setLoading] = useState(true);
   // Why the list failed to load. While set, the list is unknown, not empty.
@@ -54,6 +55,9 @@ export default function PasskeySettings() {
 
   // Sign in again (any method) and come back here to add the passkey.
   const handleReauth = () => {
+    if (hasUnsavedChanges && !window.confirm('You have unsaved changes to your fit profile. Leave and lose them?')) {
+      return;
+    }
     rememberAfterLogin('/profile');
     navigate('/login');
   };
@@ -114,6 +118,11 @@ export default function PasskeySettings() {
       await deletePasskey(passkey.id);
       setPasskeys((current) => current.filter((p) => p.id !== passkey.id));
     } catch (error) {
+      // Already gone (removed in another tab, say): that's the outcome asked for.
+      if (error.response?.status === 404) {
+        setPasskeys((current) => current.filter((p) => p.id !== passkey.id));
+        return;
+      }
       setMessage({ text: 'Failed to remove passkey: ' + error.message, type: 'error' });
     } finally {
       setRemoving((current) => {
