@@ -203,6 +203,8 @@ Adding a passkey needs a session issued in the last 10 minutes (the JWT's `iat`)
 older one gets 403 `reauth_required` and the Profile page sends the user to sign in
 again, then back. A passkey outlives the session that adds it, so a stolen token must
 not be enough to plant one.
+Anyone holding `JWT_SECRET` can mint a fresh token and so add a passkey, which outlives
+rotating the secret: after a suspected leak, rotate it and review Profile → Passkeys.
 The relying party is `FRONTEND_URL`'s host (prod: the `job-tracker` tailnet hostname;
 dev: `localhost`, so not `DEV_HOST`). A passkey only works on that hostname: moving the
 frontend to another orphans every passkey. Begun ceremonies are held in memory for five
