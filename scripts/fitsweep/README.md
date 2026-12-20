@@ -34,7 +34,7 @@ failures in a row.
    network folder, which would trigger the macOS network-volume prompt.
 2. Give the sweep a long-lived Claude subscription token: run
    `claude setup-token`, then store what it prints with
-   `fnox set --global --provider age CLAUDE_CODE_OAUTH_TOKEN`. The wrapper
+   `fnox set --global --provider age CLAUDE_CODE_OAUTH_TOKEN`. The sweep
    refuses to run without it, because the interactive `claude` login it would
    otherwise fall back to expires every few weeks.
 3. Run `scripts/fitsweep/install.sh`. It builds the sweep, installs the wrapper as

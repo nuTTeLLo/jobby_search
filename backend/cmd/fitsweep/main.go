@@ -9,6 +9,7 @@
 //	TRACKER_URL                       tracker base URL
 //	TRACKER_USER_ID, TRACKER_EMAIL    the account to mint a token for
 //	JWT_SECRET                        the tracker's signing secret
+//	CLAUDE_CODE_OAUTH_TOKEN           from `claude setup-token`; see checkClaudeToken
 //	TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, DISCOVERED_URL   optional summary
 //	FIT_CLAUDE_BIN, FIT_MODEL, FIT_EFFORT, FIT_MAX_PER_RUN  optional overrides
 package main
@@ -119,9 +120,29 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 
+	if err := checkClaudeToken(ctx, cfg, *dryRun); err != nil {
+		log.Fatalf("fitsweep: %v", err)
+	}
 	if err := run(ctx, cfg, *dryRun); err != nil {
 		log.Fatalf("fitsweep: %v", err)
 	}
+}
+
+// checkClaudeToken insists on a long-lived subscription token for claude.
+// Without one claude falls back to the interactive keychain login, which expires
+// every few weeks and would leave each unattended run failing to score. The run
+// stops before any scoring, so it reports that on Telegram itself (not on a dry
+// run), the way a run's own failures would be.
+func checkClaudeToken(ctx context.Context, cfg *config, dryRun bool) error {
+	if os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") != "" {
+		return nil
+	}
+	const problem = "no CLAUDE_CODE_OAUTH_TOKEN: run 'claude setup-token', then " +
+		"'fnox set --global --provider age CLAUDE_CODE_OAUTH_TOKEN'"
+	if !dryRun {
+		sendTelegram(ctx, cfg, "⚠️ Fit sweep did not run: "+problem+".")
+	}
+	return errors.New(problem)
 }
 
 // scoredRole is one role (one match_key) and its fit.
@@ -318,7 +339,7 @@ func plural(n int) string {
 // sendTelegram is best effort: a missing or failing bot never fails the sweep.
 func sendTelegram(ctx context.Context, cfg *config, text string) {
 	if cfg.telegramToken == "" || cfg.telegramChat == "" {
-		log.Print("Telegram not configured; summary not sent")
+		log.Print("Telegram not configured; message not sent")
 		return
 	}
 	form := url.Values{
@@ -344,7 +365,7 @@ func sendTelegram(ctx context.Context, cfg *config, text string) {
 		log.Printf("Telegram: send failed (HTTP %d)", resp.StatusCode)
 		return
 	}
-	log.Print("Telegram: summary sent")
+	log.Print("Telegram: message sent")
 }
 
 // trackerClient calls the tracker API as the configured user.
