@@ -32,10 +32,15 @@ failures in a row.
    template the first time: the tracker's URL and the account to run as.
    The file is read from `~/.config` so the job never touches a synced or
    network folder, which would trigger the macOS network-volume prompt.
-2. Run `scripts/fitsweep/install.sh`. It builds the sweep, installs the wrapper as
+2. Give the sweep a long-lived Claude subscription token: run
+   `claude setup-token`, then store what it prints with
+   `fnox set --global --provider age CLAUDE_CODE_OAUTH_TOKEN`. The wrapper
+   refuses to run without it, because the interactive `claude` login it would
+   otherwise fall back to expires every few weeks.
+3. Run `scripts/fitsweep/install.sh`. It builds the sweep, installs the wrapper as
    `~/.local/bin/jobsearch-fitsweep`, and loads the LaunchAgent
    `com.jobbysearch.fitsweep`.
-3. Try it: `jobsearch-fitsweep --dry-run` scores and prints the message without
+4. Try it: `jobsearch-fitsweep --dry-run` scores and prints the message without
    storing anything or sending it.
 
 Telegram uses the same bot as the rejection sweeps (`~/.config/jobsearch/telegram.env`).

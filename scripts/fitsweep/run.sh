@@ -30,5 +30,16 @@ JWT_SECRET="$(OP_SERVICE_ACCOUNT_TOKEN="$sa_token" "$HOME/.local/bin/op-beta" ru
 unset sa_token
 export JWT_SECRET
 
+# Long-lived subscription token from `claude setup-token`. Without it claude
+# falls back to the keychain login, which expires every few weeks and would
+# leave every unattended run failing to score.
+CLAUDE_CODE_OAUTH_TOKEN="$(fnox get CLAUDE_CODE_OAUTH_TOKEN 2>/dev/null || true)"
+[ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || {
+    echo "fnox has no CLAUDE_CODE_OAUTH_TOKEN: run 'claude setup-token', then" \
+        "'fnox set --global --provider age CLAUDE_CODE_OAUTH_TOKEN'" >&2
+    exit 1
+}
+export CLAUDE_CODE_OAUTH_TOKEN
+
 echo "=== fit sweep $(date '+%Y-%m-%d %H:%M %Z')"
 exec "$HOME/.local/bin/fitsweep" "$@"
