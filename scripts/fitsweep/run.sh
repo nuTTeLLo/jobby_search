@@ -33,12 +33,25 @@ export JWT_SECRET
 # Long-lived subscription token from `claude setup-token`. Without it claude
 # falls back to the keychain login, which expires every few weeks and would
 # leave every unattended run failing to score.
-CLAUDE_CODE_OAUTH_TOKEN="$(fnox get CLAUDE_CODE_OAUTH_TOKEN 2>/dev/null || true)"
-[ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || {
-    echo "fnox has no CLAUDE_CODE_OAUTH_TOKEN: run 'claude setup-token', then" \
-        "'fnox set --global --provider age CLAUDE_CODE_OAUTH_TOKEN'" >&2
+# fnox's own error, if any, stays on stderr: a decryption or provider failure is
+# not fixed by making a new token.
+CLAUDE_CODE_OAUTH_TOKEN="$(fnox get CLAUDE_CODE_OAUTH_TOKEN || true)"
+if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+    msg="Fit sweep did not run: fnox gave no CLAUDE_CODE_OAUTH_TOKEN. Run 'claude setup-token', then 'fnox set --global --provider age CLAUDE_CODE_OAUTH_TOKEN'."
+    echo "$msg" >&2
+    # The sweep would have reported its failures on Telegram; this one stops it
+    # before it starts, so say so here (best effort, and not on a dry run).
+    case " $* " in *" --dry-run "*) ;; *)
+        if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
+            curl -fsS -m 20 -o /dev/null \
+                "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+                --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+                --data-urlencode "text=⚠️ ${msg}" ||
+                echo "Telegram: could not send the failure notice" >&2
+        fi ;;
+    esac
     exit 1
-}
+fi
 export CLAUDE_CODE_OAUTH_TOKEN
 
 echo "=== fit sweep $(date '+%Y-%m-%d %H:%M %Z')"
