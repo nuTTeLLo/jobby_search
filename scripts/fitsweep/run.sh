@@ -41,15 +41,30 @@ if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
     echo "$msg" >&2
     # The sweep would have reported its failures on Telegram; this one stops it
     # before it starts, so say so here (best effort, and not on a dry run).
-    case " $* " in *" --dry-run "*) ;; *)
-        if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
-            curl -fsS -m 20 -o /dev/null \
-                "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+    # Read -dry-run the way Go's flag package does: one or two dashes, an
+    # optional boolean value, the last one winning, and nothing after "--".
+    dry_run=false
+    for arg in "$@"; do
+        case "$arg" in
+            --) break ;;
+            -dry-run | --dry-run) dry_run=true ;;
+            -dry-run=* | --dry-run=*)
+                case "${arg#*=}" in
+                    1 | t | T | true | TRUE | True) dry_run=true ;;
+                    *) dry_run=false ;;
+                esac ;;
+        esac
+    done
+    if [ "$dry_run" = false ] &&
+        [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ]; then
+        # The URL holds the bot token, so it goes to curl on stdin as config,
+        # never on its command line where other processes could read it.
+        printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TELEGRAM_BOT_TOKEN" |
+            curl -fsS -m 20 -o /dev/null -K - \
                 --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
                 --data-urlencode "text=⚠️ ${msg}" ||
-                echo "Telegram: could not send the failure notice" >&2
-        fi ;;
-    esac
+            echo "Telegram: could not send the failure notice" >&2
+    fi
     exit 1
 fi
 export CLAUDE_CODE_OAUTH_TOKEN
