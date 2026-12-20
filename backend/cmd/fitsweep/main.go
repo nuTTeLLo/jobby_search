@@ -140,7 +140,11 @@ func checkClaudeToken(ctx context.Context, cfg *config, dryRun bool) error {
 	const problem = "no CLAUDE_CODE_OAUTH_TOKEN: run 'claude setup-token', then " +
 		"'fnox set --global --provider age CLAUDE_CODE_OAUTH_TOKEN'"
 	if !dryRun {
-		sendTelegram(ctx, cfg, "⚠️ Fit sweep did not run: "+problem+".")
+		// Best effort, so a stalled Telegram must not hold the exit for the
+		// whole run timeout.
+		notifyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		sendTelegram(notifyCtx, cfg, "⚠️ Fit sweep did not run: "+problem+".")
 	}
 	return errors.New(problem)
 }
