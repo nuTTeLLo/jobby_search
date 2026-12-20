@@ -14,6 +14,14 @@ set -euo pipefail
 
 export PATH="/etc/profiles/per-user/$USER/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 
+# Interactive shells get NODE_EXTRA_CA_CERTS from nix-darwin; launchd jobs do
+# not. Without it the nix claude cannot verify the API's certificate chain
+# (UNABLE_TO_GET_ISSUER_CERT_LOCALLY) and every posting fails to score.
+ca_bundle=/etc/ssl/certs/ca-certificates.crt
+if [ -z "${NODE_EXTRA_CA_CERTS:-}" ] && [ -r "$ca_bundle" ]; then
+    export NODE_EXTRA_CA_CERTS="$ca_bundle"
+fi
+
 set -a
 # TRACKER_USER_ID, TRACKER_EMAIL, DISCOVERED_URL, OP_ENVIRONMENT
 . "$HOME/.config/jobsearch/fitsweep.env"
