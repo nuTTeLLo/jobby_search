@@ -30,5 +30,12 @@ JWT_SECRET="$(OP_SERVICE_ACCOUNT_TOKEN="$sa_token" "$HOME/.local/bin/op-beta" ru
 unset sa_token
 export JWT_SECRET
 
+# Long-lived subscription token from `claude setup-token`. fitsweep refuses to
+# run without it, and says so on Telegram, because the keychain login claude
+# would otherwise fall back to expires every few weeks. fnox's own error, if any,
+# stays on stderr: a decryption or provider failure is not fixed by a new token.
+CLAUDE_CODE_OAUTH_TOKEN="$(fnox get CLAUDE_CODE_OAUTH_TOKEN || true)"
+export CLAUDE_CODE_OAUTH_TOKEN
+
 echo "=== fit sweep $(date '+%Y-%m-%d %H:%M %Z')"
 exec "$HOME/.local/bin/fitsweep" "$@"

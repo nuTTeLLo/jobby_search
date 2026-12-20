@@ -43,8 +43,12 @@ if [ ${#blank[@]} -gt 0 ]; then
 fi
 
 echo "Building fitsweep..."
-(cd "$repo/backend" && go build -o "$HOME/.local/bin/fitsweep" ./cmd/fitsweep)
+(cd "$repo/backend" && go build -o "$HOME/.local/bin/fitsweep.new" ./cmd/fitsweep)
+# Wrapper first, then swap the binary in whole: a new sweep needs the new
+# wrapper (it supplies CLAUDE_CODE_OAUTH_TOKEN), while an old sweep runs fine
+# under either, so a run that starts mid-install always gets a working pair.
 install -m 755 "$repo/scripts/fitsweep/run.sh" "$HOME/.local/bin/jobsearch-fitsweep"
+mv -f "$HOME/.local/bin/fitsweep.new" "$HOME/.local/bin/fitsweep"
 mkdir -p "$logs"
 
 cat > "$plist" <<EOF

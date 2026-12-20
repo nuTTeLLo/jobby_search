@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -49,5 +50,18 @@ func TestFormatTelegram(t *testing.T) {
 	weakOnly := formatTelegram([]scoredRole{role(2, "Initech")}, []string{"one failed"}, now, "")
 	if !strings.Contains(weakOnly, "No strong fits today.") || !strings.Contains(weakOnly, "• one failed") {
 		t.Errorf("unexpected message:\n%s", weakOnly)
+	}
+}
+
+func TestCheckClaudeToken(t *testing.T) {
+	cfg := &config{} // no Telegram, so nothing is sent
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	if err := checkClaudeToken(context.Background(), cfg, false); err == nil ||
+		!strings.Contains(err.Error(), "claude setup-token") {
+		t.Errorf("a missing token should fail with the setup hint, got %v", err)
+	}
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-test")
+	if err := checkClaudeToken(context.Background(), cfg, false); err != nil {
+		t.Errorf("a set token should pass, got %v", err)
 	}
 }
