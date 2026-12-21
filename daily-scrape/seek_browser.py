@@ -352,6 +352,20 @@ def to_posting(job_id, card_title, job):
     }
 
 
+DETAILS_RETRY_SECONDS = 5
+
+
+def fetch_job_with_retry(browser, job_id):
+    """fetch_job, asked once more after a short wait when the reply is unusable: a
+    posting sent from its card alone is scored on less, so a passing glitch should
+    not decide that."""
+    try:
+        return fetch_job(browser, job_id)
+    except DetailsUnavailable:
+        time.sleep(DETAILS_RETRY_SECONDS)
+        return fetch_job(browser, job_id)
+
+
 LISTED_RE = re.compile(r"^(\d+)\s*([mhd])\w*\s+ago$", re.I)
 
 
@@ -418,7 +432,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                     continue
                 if job_id not in details:
                     try:
-                        details[job_id] = fetch_job(browser, job_id)
+                        details[job_id] = fetch_job_with_retry(browser, job_id)
                         failures_in_a_row = 0
                     except DetailsUnavailable as exc:
                         failures_in_a_row += 1
@@ -440,7 +454,9 @@ def scrape(browser, cfg, warnings, verbose=False):
                         continue
                     warnings.append("seek %s (%s): details unavailable (%s); sent from its card only"
                                     % (job_id, title, job))
-                    jobs[job_id] = card_posting(card)
+                    posting = card_posting(card)
+                    if bs.within_window(posting["posted_date"], cfg["hours_old"]):
+                        jobs[job_id] = posting
                     continue
                 posting = to_posting(job_id, title, job)
                 # Seek's own title can differ from the card's; it is what gets stored.
@@ -505,6 +521,10 @@ def main():
     # The wrapper passes settings it could not load as blank, so that this, not a
     # silent shell exit, reports them.
     missing = [k for k in ("tracker_url", "tracker_user_id", "tracker_email", "jwt_secret") if not cfg.get(k)]
+    # config.json's tracker_url is the cluster's in-cluster, plain-HTTP address; from
+    # the Mac only an explicitly configured one may receive a signed session.
+    if not os.environ.get("TRACKER_URL") and "tracker_url" not in missing:
+        missing.insert(0, "TRACKER_URL")
     if missing and not args.dry_run:
         return fail("missing tracker settings: %s (see ~/Library/Logs/JobSearch/seek_scrape.err.log)"
                     % ", ".join(missing))

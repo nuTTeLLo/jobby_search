@@ -179,7 +179,7 @@ class ScrapeTest(unittest.TestCase):
                               jobs={str(i): None for i in range(1, 6)}, body={"data": {}})
         jobs, _, stopped = sb.scrape(browser, self.CFG, [])
         self.assertIn("in a row", stopped)
-        self.assertEqual(browser.fetched, ["1", "2", "3"])
+        self.assertEqual(browser.fetched, ["1", "1", "2", "2", "3", "3"])  # each asked twice
         self.assertEqual([j["external_id"] for j in jobs], ["seek-1", "seek-2"])  # sent before the stop
 
     def test_a_local_listing_without_details_is_sent_from_its_card(self):
@@ -197,6 +197,29 @@ class ScrapeTest(unittest.TestCase):
         browser = FakeBrowser(pages={remote: [("1", "Elixir Developer")]}, jobs={"1": None}, body={"data": {}})
         jobs, _, _ = sb.scrape(browser, self.CFG, [])
         self.assertEqual([j["external_id"] for j in jobs], ["seek-1"])
+
+    def test_an_old_card_only_listing_is_dropped(self):
+        local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        browser = FakeBrowser(pages={local: [("1", "Software Engineer")]}, jobs={"1": None}, body={"data": {}})
+        browser.pages[local] = [("1", "Software Engineer")]
+        with mock.patch.object(sb, "listed_date", lambda label: "2026-12-01"), \
+                mock.patch.object(bs, "within_window", lambda posted, hours: posted >= "2026-12-20"):
+            jobs, _, _ = sb.scrape(browser, self.CFG, [])
+        self.assertEqual(jobs, [])
+
+    def test_a_transient_details_failure_is_asked_again(self):
+        replies = iter([{"status": 503, "host": "au.seek.com", "body": None},
+                        {"status": 200, "host": "au.seek.com", "body": {"data": {"jobDetails": {"job": {"title": "x"}}}}}])
+        browser = mock.Mock(eval=lambda js: next(replies))
+        self.assertEqual(sb.fetch_job_with_retry(browser, "1"), {"title": "x"})
+
+    def test_the_cluster_tracker_default_is_not_used_from_the_mac(self):
+        env = {"TRACKER_USER_ID": "u", "TRACKER_EMAIL": "e", "JWT_SECRET": "s", "TRACKER_URL": ""}
+        with mock.patch.dict(sb.os.environ, env), mock.patch.object(sb.sys, "argv", ["seek_browser.py"]), \
+                mock.patch.object(bs, "send_telegram") as send, mock.patch.object(sb, "find_browser") as find:
+            self.assertEqual(sb.main(), 1)
+        find.assert_not_called()
+        self.assertIn("TRACKER_URL", send.call_args[0][1])
 
     def test_card_listing_label_becomes_a_melbourne_date(self):
         now = sb.datetime(2026, 12, 22, 9, 15, tzinfo=sb.MELBOURNE)
