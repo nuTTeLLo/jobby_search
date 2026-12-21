@@ -1,7 +1,6 @@
 {
   "sites": [
     "linkedin",
-    "seek",
     "indeed"
   ],
   "search_terms": [
@@ -17,6 +16,7 @@
   ],
   "location": "Melbourne, Victoria, Australia",
   "remote_location": "Australia",
+  "seek_where": "Melbourne VIC",
   "worldwide_searches": [
     { "term": "Elixir", "keywords": ["Elixir software engineer", "Elixir Phoenix", "Elixir developer"] }
   ],

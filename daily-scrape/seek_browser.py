@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+"""Daily Seek scrape through a real browser on the Mac.
+
+Since mid-December 2026 Cloudflare refuses Seek's search to scripted clients (the
+cluster's JobSpy scraper and curl get 403 on every page), while a real browser gets
+through. So this runs on the Mac, in the terminal-browser instance kept open in the
+Rex tab named `job-browser` (SEEK_BROWSER_TAB), and posts to the same ingest as the
+cluster's board scrape, with the same `seek-` ids, filters and posting shape.
+
+For each search in config.json it loads Seek's search page, reads the job cards (id
+and title), keeps the titles board_scrape.py would keep, and asks Seek's GraphQL
+`jobDetails`, from inside that page, for the rest: company, location, listing time,
+description and apply type.
+
+It drives an ordinary browser and nothing else: no fingerprint changes, and a
+Cloudflare challenge is never answered. A challenge, a missing browser or a run with
+no results ends the run with a Telegram warning.
+"""
+
+import argparse
+import json
+import math
+import os
+import random
+import re
+import subprocess
+import sys
+import time
+import urllib.parse
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+import board_scrape as bs
+
+SEEK_HOST = "https://www.seek.com.au"
+MELBOURNE = ZoneInfo("Australia/Melbourne")
+DEFAULT_BROWSER_TAB = "job-browser"
+DEFAULT_SEEK_WHERE = "Melbourne VIC"
+# terminal-browser and rex calls each get this long; one has hung before.
+COMMAND_TIMEOUT = 60
+# Seek's page size is about 20; stop well before a broken filter pages forever.
+MAX_PAGES = 5
+PAGE_SETTLE_SECONDS = 6
+
+DETAILS_QUERY = (
+    "query jobDetails($jobId: ID!) { jobDetails(id: $jobId) { job { "
+    "title isLinkOut content advertiser { name } location { label } "
+    "listedAt { dateTimeUtc } } } }"
+)
+
+# Runs in the search page: is it a Cloudflare challenge, and which jobs does it list?
+READ_PAGE_JS = """(() => JSON.stringify({
+  title: document.title,
+  url: location.href,
+  challenge: /Attention Required|Just a moment/.test(document.title)
+    || !!document.querySelector('iframe[src*="challenges.cloudflare.com"]'),
+  cards: [...document.querySelectorAll('article[data-job-id]')].map(e => ({
+    id: e.dataset.jobId,
+    title: ((e.querySelector('[data-automation=jobTitle]') || {}).textContent || '').trim(),
+  })),
+}))()"""
+
+# Runs in a Seek page: the same GraphQL call Seek's own job page makes.
+DETAILS_JS = """(async () => {
+  const r = await fetch('/graphql', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'seek-request-brand': 'seek',
+              'seek-request-country': 'AU'},
+    body: JSON.stringify({operationName: 'jobDetails', variables: {jobId: %s}, query: %s}),
+  });
+  let body = null;
+  try { body = await r.json(); } catch (e) {}
+  return JSON.stringify({status: r.status, body});
+})()"""
+
+
+class BrowserError(Exception):
+    """The browser is missing, hung, or showed a Cloudflare challenge."""
+
+
+# --------------------------------------------------------------------------- browser
+
+
+def run_command(args, timeout=COMMAND_TIMEOUT):
+    try:
+        done = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise BrowserError("%s did not answer within %ds" % (" ".join(args[:3]), timeout))
+    except OSError as exc:
+        raise BrowserError("cannot run %s: %s" % (args[0], exc))
+    if done.returncode != 0:
+        raise BrowserError("%s failed: %s" % (" ".join(args[:3]), (done.stderr or done.stdout).strip()[:300]))
+    return done.stdout
+
+
+def rex_windows(label, rex="rex"):
+    """[(session id, window id, [block ids])] of the Rex windows (tabs) with this
+    label, across all sessions."""
+    sessions = json.loads(run_command([rex, "ls", "--json"])).get("sessions", [])
+    found = []
+    for session in sessions:
+        out = run_command([rex, "window", "ls", "-s", session["session_id"], "--json"])
+        windows = json.loads(out)
+        if isinstance(windows, dict):
+            windows = windows.get("windows", [])
+        for window in windows:
+            if window.get("label") != label:
+                continue
+            blocks = [b["block_id"] for layer in window.get("layers", []) for b in layer.get("blocks", [])]
+            found.append((session["session_id"], window["window_id"], blocks))
+    return found
+
+
+def block_ttys(session_id, block_ids, rex="rex"):
+    """The terminal devices of these Rex blocks, from the process each one runs.
+
+    Run without a terminal (as launchd runs this), terminal-browser cannot say which
+    pane a browser is in, only its tty, so the tty is what ties a browser to a tab."""
+    ttys = set()
+    for block_id in block_ids:
+        info = json.loads(run_command([rex, "do", "-s", session_id, "-b", block_id,
+                                       "com.superlogical.terminal.process"]))
+        pid = (info.get("child") or {}).get("pid")
+        if not pid:
+            continue
+        tty = run_command(["ps", "-o", "tty=", "-p", str(pid)]).strip()
+        if tty and tty not in ("?", "??"):
+            ttys.add(tty if tty.startswith("/dev/") else "/dev/" + tty)
+    return ttys
+
+
+def pick_browser(listing, window_ids, ttys):
+    """The key of the terminal-browser instance shown in one of these Rex windows."""
+    for browser in listing.get("browsers", []):
+        if (browser.get("pane") or {}).get("tab") in window_ids or browser.get("tty") in ttys:
+            return browser["key"]
+    return None
+
+
+def find_browser(label):
+    windows = rex_windows(label)
+    if not windows:
+        raise BrowserError("no Rex tab named %r; open it and run terminal-browser there" % label)
+    window_ids = [window_id for _, window_id, _ in windows]
+    ttys = set()
+    for session_id, _, blocks in windows:
+        ttys |= block_ttys(session_id, blocks)
+    listing = json.loads(run_command(["terminal-browser", "ls", "--all", "--json"]))
+    key = pick_browser(listing, window_ids, ttys)
+    if not key:
+        raise BrowserError("the Rex tab %r has no terminal-browser running; start one there" % label)
+    return key
+
+
+class Browser:
+    def __init__(self, key):
+        self.key = key
+
+    def action(self, *command):
+        return run_command(["terminal-browser", "action", "--browser", self.key, "--", *command])
+
+    def open(self, url):
+        self.action("open", url)
+        time.sleep(PAGE_SETTLE_SECONDS)
+
+    def eval(self, js):
+        return parse_eval_output(self.action("eval", js))
+
+    def done(self):
+        try:
+            run_command(["terminal-browser", "action", "--browser", self.key, "done"], timeout=15)
+        except BrowserError:
+            pass
+
+
+def parse_eval_output(out):
+    """eval prints the script's return value as JSON; ours return JSON text in turn."""
+    lines = [line for line in out.strip().splitlines() if line.strip()]
+    if not lines:
+        raise BrowserError("eval returned nothing")
+    value = json.loads(lines[-1])
+    return json.loads(value) if isinstance(value, str) else value
+
+
+# ---------------------------------------------------------------------------- search
+
+
+def slug(text):
+    return re.sub(r"[^A-Za-z0-9]+", "-", text.strip()).strip("-")
+
+
+def search_url(cfg, search, page=1):
+    """Seek's own search page for one planned search (as board_scrape plans them).
+
+    Seek's date filter counts calendar days, and one day means "listed today", so
+    ask for one more day than hours_old covers and let within_window trim it.
+    Remote roles are the /remote path: the website reads workarrangement=2 as hybrid.
+    """
+    days = max(1, math.ceil(cfg["hours_old"] / 24)) + 1
+    path = "/%s-jobs" % slug(search.keywords).lower()
+    if search.scope == bs.SCOPE_REMOTE:
+        path += "/remote"
+    else:
+        path += "/in-%s" % slug(cfg.get("seek_where", DEFAULT_SEEK_WHERE))
+    query = {"daterange": days}
+    if page > 1:
+        query["page"] = page
+    return SEEK_HOST + path + "?" + urllib.parse.urlencode(query)
+
+
+def read_search(browser, cfg, search, warnings):
+    """[(id, title)] from every page of one search, stopping at the first page with
+    nothing new. A challenge raises BrowserError, which ends the run."""
+    seen, cards = set(), []
+    for page in range(1, MAX_PAGES + 1):
+        browser.open(search_url(cfg, search, page))
+        result = browser.eval(READ_PAGE_JS)
+        if result.get("challenge"):
+            raise BrowserError("Seek showed a Cloudflare challenge (%s); not answering it" % result.get("title"))
+        new = [c for c in result.get("cards", []) if c.get("id") and c["id"] not in seen]
+        seen.update(c["id"] for c in new)
+        cards += [(c["id"], c.get("title") or "") for c in new]
+        if len(new) < 15:  # a short page is the last one
+            break
+        time.sleep(random.uniform(3.0, 6.0))
+    else:
+        warnings.append("seek '%s' still had results after %d pages; the rest were skipped"
+                        % (bs.search_label(search), MAX_PAGES))
+    return cards
+
+
+def fetch_job(browser, job_id):
+    """jobDetails for one posting, or None if Seek has taken it down."""
+    result = browser.eval(DETAILS_JS % (json.dumps(job_id), json.dumps(DETAILS_QUERY)))
+    if result.get("status") != 200:
+        raise BrowserError("Seek's jobDetails answered HTTP %s" % result.get("status"))
+    try:
+        job = result["body"]["data"]["jobDetails"]["job"]
+    except (TypeError, KeyError):
+        return None
+    return job if isinstance(job, dict) else None
+
+
+def posted_date(listed_at):
+    """The Melbourne calendar date of Seek's listing time (dateTimeUtc)."""
+    if not listed_at:
+        return ""
+    try:
+        when = datetime.fromisoformat(listed_at.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone(MELBOURNE).date().isoformat()
+
+
+def html_to_text(html):
+    """Markdown, like board_scrape's (JobSpy's converter is markdownify too)."""
+    if not html:
+        return ""
+    from markdownify import markdownify
+
+    return markdownify(html).strip()
+
+
+def to_posting(job_id, card_title, job):
+    if job.get("isLinkOut") is None:
+        apply_type = bs.APPLY_UNKNOWN
+    else:
+        apply_type = bs.APPLY_EXTERNAL if job["isLinkOut"] else bs.APPLY_EASY
+    return {
+        "external_id": bs.SITES["seek"]["external_prefix"] + job_id,
+        "job_title": job.get("title") or card_title,
+        "company_name": (job.get("advertiser") or {}).get("name") or "",
+        "location": (job.get("location") or {}).get("label") or "",
+        "job_url": "%s/job/%s" % (SEEK_HOST, job_id),
+        "apply_url": "",
+        "source": "seek",
+        "posted_date": posted_date((job.get("listedAt") or {}).get("dateTimeUtc")),
+        "apply_type": apply_type,
+        "description": html_to_text(job.get("content")),
+    }
+
+
+def scrape(browser, cfg, warnings, verbose=False):
+    """Every Seek posting worth sending, as ingest rows, and per-search counts."""
+    include_re = re.compile(cfg["title_include"], re.I)
+    niche_role_re = re.compile(cfg.get("niche_role_title", cfg["title_include"]), re.I)
+    exclude_re = re.compile(cfg["title_exclude"], re.I) if cfg.get("title_exclude") else None
+
+    counts, jobs, details = {}, {}, {}
+    for search in bs.planned_searches(cfg, "seek"):
+        cards = read_search(browser, cfg, search, warnings)
+        counts[bs.search_label(search)] = len(cards)
+        if verbose:
+            print("  seek '%s' -> %d" % (bs.search_label(search), len(cards)), file=sys.stderr)
+        for job_id, title in cards:
+            if job_id in jobs or not title:
+                continue
+            if search.scope == bs.SCOPE_LOCAL and not include_re.search(title):
+                continue
+            if exclude_re and exclude_re.search(title):
+                continue
+            if job_id not in details:
+                details[job_id] = fetch_job(browser, job_id)
+                time.sleep(random.uniform(1.5, 3.0))
+            job = details[job_id]
+            if job is None:
+                continue
+            posting = to_posting(job_id, title, job)
+            if not bs.within_window(posting["posted_date"], cfg["hours_old"]):
+                continue
+            if search.scope != bs.SCOPE_LOCAL and not bs.matches_niche(
+                search.term, posting["job_title"], niche_role_re, lambda: posting["description"]
+            ):
+                continue
+            jobs[job_id] = posting
+        time.sleep(random.uniform(3.0, 6.0))
+    return sorted(jobs.values(), key=lambda j: (j["company_name"].lower(), j["job_title"].lower())), counts
+
+
+def format_digest(jobs, counts, warnings, run_time):
+    lines = ["Seek browser scrape - %s" % run_time.strftime("%Y-%m-%d %H:%M %Z"), ""]
+    lines += ["  %-28s %d" % (label, n) for label, n in counts.items()]
+    lines += ["", "%d posting(s) to send:" % len(jobs)]
+    lines += ["  %s - %s (%s, %s)" % (j["company_name"] or "?", j["job_title"], j["posted_date"], j["apply_type"])
+              for j in jobs]
+    if warnings:
+        lines += ["", "Warnings:"] + ["  - %s" % w for w in warnings]
+    return "\n".join(lines)
+
+
+def format_telegram(jobs, result, warnings, run_time, discovered_url):
+    """board_scrape's summary, titled as the Seek run so the two can be told apart."""
+    text = bs.format_telegram(jobs, result, warnings, run_time, discovered_url)
+    return text.replace("🔎 Job Discovery", "🔎 Seek (browser)", 1)
+
+
+# ------------------------------------------------------------------------------ main
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--config", default=os.path.join(bs.SCRIPT_DIR, "config.json"))
+    ap.add_argument("--dry-run", action="store_true", help="scrape and print, but post and send nothing")
+    ap.add_argument("--verbose", action="store_true", help="per-search counts on stderr")
+    args = ap.parse_args()
+
+    try:
+        cfg = bs.load_config(args.config)
+    except (OSError, ValueError) as exc:
+        print("FATAL: cannot read config %s: %s" % (args.config, exc), file=sys.stderr)
+        return 2
+    missing = [k for k in ("tracker_url", "tracker_user_id", "tracker_email", "jwt_secret") if not cfg.get(k)]
+    if missing and not args.dry_run:
+        print("FATAL: missing tracker settings: %s" % ", ".join(missing), file=sys.stderr)
+        return 2
+
+    run_time = datetime.now(MELBOURNE)
+    warnings = []
+
+    def fail(message):
+        print("FATAL: " + message, file=sys.stderr)
+        if not args.dry_run:
+            bs.send_telegram(cfg, "❌ Seek (browser) — %s\n\n%s" % (run_time.strftime("%-d %b"), message))
+        return 1
+
+    browser = None
+    try:
+        browser = Browser(find_browser(os.environ.get("SEEK_BROWSER_TAB") or DEFAULT_BROWSER_TAB))
+        jobs, counts = scrape(browser, cfg, warnings, verbose=args.verbose)
+    except BrowserError as exc:
+        return fail(str(exc))
+    finally:
+        if browser:
+            browser.done()
+
+    print(format_digest(jobs, counts, warnings, run_time))
+    if not any(counts.values()):
+        return fail("every Seek search returned zero results; Seek's page may have changed")
+    if args.dry_run:
+        print("\nDry run: nothing posted to the tracker.")
+        return 0
+
+    try:
+        result = bs.post_jobs_with_retry(cfg, jobs)
+    except Exception as exc:  # noqa: BLE001 - any failure here must be loud
+        return fail("posting to tracker failed (%s: %s)" % (type(exc).__name__, exc))
+    print("\nTracker: received=%s created=%s updated=%s pruned=%s" % (
+        result.get("received", 0), result.get("created", 0), result.get("updated", 0), result.get("pruned", 0)))
+    bs.send_telegram(cfg, format_telegram(jobs, result, warnings, run_time, cfg.get("discovered_url")))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

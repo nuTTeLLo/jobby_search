@@ -1,0 +1,139 @@
+"""Run with the repo's venv: ../.venv/bin/python -m unittest test_seek_browser"""
+
+import json
+import unittest
+from unittest import mock
+
+import board_scrape as bs
+import seek_browser as sb
+
+CFG = {"hours_old": 24, "seek_where": "Melbourne VIC"}
+
+
+class SearchUrlTest(unittest.TestCase):
+    def test_local_search_is_the_location_path(self):
+        url = sb.search_url(CFG, bs.Search("Full Stack Developer", "Full Stack Developer", bs.SCOPE_LOCAL))
+        self.assertEqual(url, "https://www.seek.com.au/full-stack-developer-jobs/in-Melbourne-VIC?daterange=2")
+
+    def test_remote_search_is_the_remote_path_and_pages(self):
+        url = sb.search_url(CFG, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE), page=3)
+        self.assertEqual(url, "https://www.seek.com.au/elixir-jobs/remote?daterange=2&page=3")
+
+
+class BrowserLookupTest(unittest.TestCase):
+    LISTING = {"browsers": [
+        {"key": "1-1", "pane": {"tab": "window:other"}, "tty": "/dev/ttys001"},
+        {"key": "1-2", "pane": {"tab": None, "pane": None}, "tty": "/dev/ttys025"},
+    ]}
+
+    def test_picks_the_browser_by_pane_or_tty(self):
+        self.assertEqual(sb.pick_browser(self.LISTING, ["window:other"], set()), "1-1")
+        self.assertEqual(sb.pick_browser(self.LISTING, ["window:jobs"], {"/dev/ttys025"}), "1-2")
+
+    def test_none_when_the_tab_has_no_browser(self):
+        self.assertIsNone(sb.pick_browser(self.LISTING, ["window:empty"], {"/dev/ttys099"}))
+
+    def test_tab_found_by_label_and_its_tty_from_its_process(self):
+        window = {"window_id": "w2", "label": "job-browser",
+                  "layers": [{"blocks": [{"block_id": "b1"}]}]}
+        outputs = {
+            ("rex", "ls", "--json"): {"sessions": [{"session_id": "s1"}, {"session_id": "s2"}]},
+            ("rex", "window", "ls", "-s", "s1", "--json"): [{"window_id": "w1", "label": "shell"}],
+            ("rex", "window", "ls", "-s", "s2", "--json"): [window],
+            ("rex", "do", "-s", "s2", "-b", "b1", "com.superlogical.terminal.process"): {"child": {"pid": 42}},
+            ("terminal-browser", "ls", "--all", "--json"): self.LISTING,
+        }
+
+        def run(args, timeout=None):
+            if args[0] == "ps":
+                return "ttys025\n"
+            return json.dumps(outputs[tuple(args)])
+
+        with mock.patch.object(sb, "run_command", run):
+            self.assertEqual(sb.rex_windows("job-browser"), [("s2", "w2", ["b1"])])
+            self.assertEqual(sb.find_browser("job-browser"), "1-2")
+
+
+class ParsingTest(unittest.TestCase):
+    def test_eval_output_is_decoded_twice(self):
+        out = 'note\n' + json.dumps(json.dumps({"cards": [{"id": "1"}]})) + '\n'
+        self.assertEqual(sb.parse_eval_output(out), {"cards": [{"id": "1"}]})
+
+    def test_posted_date_is_melbourne_calendar_day(self):
+        # 14:00 UTC on the 20th is 01:00 on the 21st in Melbourne (AEDT).
+        self.assertEqual(sb.posted_date("2026-12-20T14:00:00.000Z"), "2026-12-21")
+        self.assertEqual(sb.posted_date(None), "")
+
+    def test_posting_has_the_ingest_shape(self):
+        job = {"title": "Senior Engineer", "isLinkOut": True, "content": "<p>Build <b>things</b></p>",
+               "advertiser": {"name": "Acme"}, "location": {"label": "Melbourne VIC"},
+               "listedAt": {"dateTimeUtc": "2026-12-21T00:36:57.777Z"}}
+        posting = sb.to_posting("123", "card title", job)
+        self.assertEqual(posting["external_id"], "seek-123")
+        self.assertEqual(posting["job_url"], "https://www.seek.com.au/job/123")
+        self.assertEqual(posting["apply_type"], bs.APPLY_EXTERNAL)
+        self.assertEqual(posting["company_name"], "Acme")
+        self.assertEqual(posting["posted_date"], "2026-12-21")
+        self.assertIn("**things**", posting["description"])
+        self.assertEqual(sb.to_posting("1", "t", {"isLinkOut": False})["apply_type"], bs.APPLY_EASY)
+        self.assertEqual(sb.to_posting("1", "t", {})["job_title"], "t")
+
+
+class FakeBrowser:
+    """Pages of cards per URL; jobDetails per id."""
+
+    def __init__(self, pages, jobs, challenge=False):
+        self.pages, self.jobs, self.challenge, self.url = pages, jobs, challenge, None
+
+    def open(self, url):
+        self.url = url
+
+    def eval(self, js):
+        if "jobDetails" in js:
+            job_id = next(i for i in self.jobs if json.dumps(i) in js)
+            return {"status": 200, "body": {"data": {"jobDetails": {"job": self.jobs[job_id]}}}}
+        cards = self.pages.get(self.url, [])
+        return {"title": "t", "challenge": self.challenge,
+                "cards": [{"id": i, "title": t} for i, t in cards]}
+
+
+class ScrapeTest(unittest.TestCase):
+    CFG = dict(CFG, search_terms=["Software Engineer"], remote_search_terms=["Elixir"],
+               title_include="(software engineer|elixir)", title_exclude="(intern\\b)",
+               niche_role_title="(engineer|developer)")
+
+    def setUp(self):
+        patcher = mock.patch.object(sb.time, "sleep")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def job(self, title, content="", days_ago=0):
+        listed = "2026-12-21T00:00:00Z" if days_ago == 0 else "2026-12-01T00:00:00Z"
+        return {"title": title, "isLinkOut": False, "content": content,
+                "advertiser": {"name": "Co"}, "location": {"label": "Melbourne VIC"},
+                "listedAt": {"dateTimeUtc": listed}}
+
+    def test_filters_like_board_scrape(self):
+        local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        remote = sb.search_url(self.CFG, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
+        browser = FakeBrowser(
+            pages={local: [("1", "Software Engineer"), ("2", "Chef"), ("3", "Software Engineer Intern"),
+                           ("4", "Software Engineer")],
+                   remote: [("5", "Backend Developer"), ("6", "Backend Developer"), ("1", "Software Engineer")]},
+            jobs={"1": self.job("Software Engineer"), "4": self.job("Software Engineer", days_ago=20),
+                  "5": self.job("Backend Developer", "<p>We use Elixir</p>"),
+                  "6": self.job("Backend Developer", "<p>We use Go</p>")},
+        )
+        with mock.patch.object(bs, "within_window", lambda posted, hours: posted >= "2026-12-20"):
+            jobs, counts = sb.scrape(browser, self.CFG, [])
+        self.assertEqual(sorted(j["external_id"] for j in jobs), ["seek-1", "seek-5"])
+        self.assertEqual(counts, {"Software Engineer": 4, "Elixir (remote)": 3})
+
+    def test_a_challenge_stops_the_run(self):
+        browser = FakeBrowser(pages={}, jobs={}, challenge=True)
+        with self.assertRaises(sb.BrowserError):
+            sb.scrape(browser, self.CFG, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
