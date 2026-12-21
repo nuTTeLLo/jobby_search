@@ -70,12 +70,23 @@ DETAILS_JS = """(async () => {
   });
   let body = null;
   try { body = await r.json(); } catch (e) {}
-  return JSON.stringify({status: r.status, body});
+  return JSON.stringify({status: r.status, host: location.hostname, body});
 })()"""
 
 
 class BrowserError(Exception):
-    """The browser is missing, hung, or showed a Cloudflare challenge."""
+    """The browser is missing, hung, off Seek, or showed a Cloudflare challenge."""
+
+
+# The hosts Seek's site is served from (www.seek.com.au redirects to au.seek.com).
+SEEK_HOSTS = ("www.seek.com.au", "au.seek.com")
+# Never handed to rex or terminal-browser: they need none of the job's secrets.
+SECRET_ENV = ("JWT_SECRET", "TELEGRAM_BOT_TOKEN", "OP_SERVICE_ACCOUNT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+
+
+def on_seek(url_or_host):
+    host = urllib.parse.urlsplit(url_or_host).hostname if "/" in url_or_host else url_or_host
+    return host in SEEK_HOSTS
 
 
 # --------------------------------------------------------------------------- browser
@@ -83,7 +94,8 @@ class BrowserError(Exception):
 
 def run_command(args, timeout=COMMAND_TIMEOUT):
     try:
-        done = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
+        done = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         raise BrowserError("%s did not answer within %ds" % (" ".join(args[:3]), timeout))
     except OSError as exc:
@@ -215,6 +227,8 @@ def read_search(browser, cfg, search, warnings):
     for page in range(1, MAX_PAGES + 1):
         browser.open(search_url(cfg, search, page))
         result = browser.eval(READ_PAGE_JS)
+        if not on_seek(result.get("url") or ""):
+            raise BrowserError("the browser is on %s, not Seek; not reading it" % (result.get("url") or "no page"))
         if result.get("challenge"):
             raise BrowserError("Seek showed a Cloudflare challenge (%s); not answering it" % result.get("title"))
         new = [c for c in result.get("cards", []) if c.get("id") and c["id"] not in seen]
@@ -230,15 +244,23 @@ def read_search(browser, cfg, search, warnings):
 
 
 def fetch_job(browser, job_id):
-    """jobDetails for one posting, or None if Seek has taken it down."""
+    """jobDetails for one posting, or None if Seek has taken it down.
+
+    A reply from off Seek, a non-200, or GraphQL errors with no job raise
+    BrowserError: the run then says so, instead of dropping postings quietly."""
     result = browser.eval(DETAILS_JS % (json.dumps(job_id), json.dumps(DETAILS_QUERY)))
+    if not on_seek(result.get("host") or ""):
+        raise BrowserError("jobDetails ran on %s, not Seek" % (result.get("host") or "no page"))
     if result.get("status") != 200:
         raise BrowserError("Seek's jobDetails answered HTTP %s" % result.get("status"))
-    try:
-        job = result["body"]["data"]["jobDetails"]["job"]
-    except (TypeError, KeyError):
-        return None
-    return job if isinstance(job, dict) else None
+    body = result.get("body") or {}
+    job = ((body.get("data") or {}).get("jobDetails") or {}).get("job")
+    if isinstance(job, dict):
+        return job
+    if body.get("errors"):
+        raise BrowserError("Seek's jobDetails for %s returned errors: %s"
+                           % (job_id, json.dumps(body["errors"])[:200]))
+    return None  # null with no errors: the posting has been taken down
 
 
 def posted_date(listed_at):
@@ -301,6 +323,12 @@ def scrape(browser, cfg, warnings, verbose=False):
                 continue
             if exclude_re and exclude_re.search(title):
                 continue
+            # A niche posting must name the term in its title or else in its
+            # description, and only a title that looks like the right kind of job is
+            # worth a description request (as in board_scrape's matches_niche).
+            if (search.scope != bs.SCOPE_LOCAL and not bs.names_term(search.term, title)
+                    and not niche_role_re.search(title)):
+                continue
             if job_id not in details:
                 details[job_id] = fetch_job(browser, job_id)
                 time.sleep(random.uniform(1.5, 3.0))
@@ -351,11 +379,6 @@ def main():
     except (OSError, ValueError) as exc:
         print("FATAL: cannot read config %s: %s" % (args.config, exc), file=sys.stderr)
         return 2
-    missing = [k for k in ("tracker_url", "tracker_user_id", "tracker_email", "jwt_secret") if not cfg.get(k)]
-    if missing and not args.dry_run:
-        print("FATAL: missing tracker settings: %s" % ", ".join(missing), file=sys.stderr)
-        return 2
-
     run_time = datetime.now(MELBOURNE)
     warnings = []
 
@@ -364,6 +387,13 @@ def main():
         if not args.dry_run:
             bs.send_telegram(cfg, "❌ Seek (browser) — %s\n\n%s" % (run_time.strftime("%-d %b"), message))
         return 1
+
+    # The wrapper passes settings it could not load as blank, so that this, not a
+    # silent shell exit, reports them.
+    missing = [k for k in ("tracker_url", "tracker_user_id", "tracker_email", "jwt_secret") if not cfg.get(k)]
+    if missing and not args.dry_run:
+        return fail("missing tracker settings: %s (see ~/Library/Logs/JobSearch/seek_scrape.err.log)"
+                    % ", ".join(missing))
 
     browser = None
     try:

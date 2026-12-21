@@ -7,25 +7,34 @@
 #
 # Installed as ~/.local/bin/jobsearch-seekscrape by install.sh. Extra arguments go
 # to the scrape, e.g. `jobsearch-seekscrape --dry-run`.
-set -euo pipefail
+set -uo pipefail
 
 app="$HOME/.local/share/jobsearch-seekscrape"
 # terminal-browser and rex live in /opt/homebrew/bin; fnox in the nix profile.
 export PATH="/opt/homebrew/bin:/etc/profiles/per-user/$USER/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 
+# Nothing here exits on a failure: a setting that can't be loaded is passed on blank,
+# and the scrape reports it on Telegram, which a shell exit here could not.
 set -a
+# TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (optional; no file means no summary)
+telegram="$HOME/.config/jobsearch/telegram.env"
+[ -r "$telegram" ] && . "$telegram"
 # TRACKER_URL, TRACKER_USER_ID, TRACKER_EMAIL, DISCOVERED_URL, OP_ENVIRONMENT
-. "$HOME/.config/jobsearch/fitsweep.env"
-# TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (blank means no summary)
-. "$HOME/.config/jobsearch/telegram.env"
+settings="$HOME/.config/jobsearch/fitsweep.env"
+[ -r "$settings" ] && . "$settings" || echo "seekscrape: cannot read $settings" >&2
 set +a
 
 # fnox loads ~/.config/fnox/config.toml (its global config) from any directory.
-sa_token="$(fnox get JOBSEARCH_OP_TOKEN)"
 # The Environment's variables exist only inside the child; it hands back
 # JWT_SECRET alone.
-JWT_SECRET="$(OP_SERVICE_ACCOUNT_TOKEN="$sa_token" "$HOME/.local/bin/op-beta" run \
-    --environment "$OP_ENVIRONMENT" --no-masking -- /bin/sh -c 'printf %s "$JWT_SECRET"')"
+JWT_SECRET=""
+if sa_token="$(fnox get JOBSEARCH_OP_TOKEN)"; then
+    JWT_SECRET="$(OP_SERVICE_ACCOUNT_TOKEN="$sa_token" "$HOME/.local/bin/op-beta" run \
+        --environment "${OP_ENVIRONMENT:-}" --no-masking -- /bin/sh -c 'printf %s "$JWT_SECRET"')" ||
+        { JWT_SECRET=""; echo "seekscrape: could not get JWT_SECRET from 1Password" >&2; }
+else
+    echo "seekscrape: fnox has no JOBSEARCH_OP_TOKEN" >&2
+fi
 unset sa_token
 export JWT_SECRET
 

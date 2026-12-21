@@ -54,6 +54,22 @@ class BrowserLookupTest(unittest.TestCase):
             self.assertEqual(sb.find_browser("job-browser"), "1-2")
 
 
+class CommandTest(unittest.TestCase):
+    def test_commands_run_without_the_jobs_secrets(self):
+        seen = {}
+
+        def fake_run(args, **kwargs):
+            seen.update(kwargs["env"])
+            return mock.Mock(returncode=0, stdout="ok", stderr="")
+
+        with mock.patch.dict(sb.os.environ, {"JWT_SECRET": "s", "TELEGRAM_BOT_TOKEN": "t", "HOME": "/h"}), \
+                mock.patch.object(sb.subprocess, "run", fake_run):
+            self.assertEqual(sb.run_command(["true"]), "ok")
+        self.assertNotIn("JWT_SECRET", seen)
+        self.assertNotIn("TELEGRAM_BOT_TOKEN", seen)
+        self.assertEqual(seen["HOME"], "/h")
+
+
 class ParsingTest(unittest.TestCase):
     def test_eval_output_is_decoded_twice(self):
         out = 'note\n' + json.dumps(json.dumps({"cards": [{"id": "1"}]})) + '\n'
@@ -82,8 +98,9 @@ class ParsingTest(unittest.TestCase):
 class FakeBrowser:
     """Pages of cards per URL; jobDetails per id."""
 
-    def __init__(self, pages, jobs, challenge=False):
+    def __init__(self, pages, jobs, challenge=False, host="au.seek.com", body=None):
         self.pages, self.jobs, self.challenge, self.url = pages, jobs, challenge, None
+        self.host, self.body, self.fetched = host, body, []
 
     def open(self, url):
         self.url = url
@@ -91,9 +108,11 @@ class FakeBrowser:
     def eval(self, js):
         if "jobDetails" in js:
             job_id = next(i for i in self.jobs if json.dumps(i) in js)
-            return {"status": 200, "body": {"data": {"jobDetails": {"job": self.jobs[job_id]}}}}
+            self.fetched.append(job_id)
+            body = self.body or {"data": {"jobDetails": {"job": self.jobs[job_id]}}}
+            return {"status": 200, "host": self.host, "body": body}
         cards = self.pages.get(self.url, [])
-        return {"title": "t", "challenge": self.challenge,
+        return {"title": "t", "challenge": self.challenge, "url": "https://%s/x" % self.host,
                 "cards": [{"id": i, "title": t} for i, t in cards]}
 
 
@@ -119,15 +138,32 @@ class ScrapeTest(unittest.TestCase):
         browser = FakeBrowser(
             pages={local: [("1", "Software Engineer"), ("2", "Chef"), ("3", "Software Engineer Intern"),
                            ("4", "Software Engineer")],
-                   remote: [("5", "Backend Developer"), ("6", "Backend Developer"), ("1", "Software Engineer")]},
+                   remote: [("5", "Backend Developer"), ("6", "Backend Developer"), ("1", "Software Engineer"),
+                            ("7", "Head Chef")]},
             jobs={"1": self.job("Software Engineer"), "4": self.job("Software Engineer", days_ago=20),
                   "5": self.job("Backend Developer", "<p>We use Elixir</p>"),
-                  "6": self.job("Backend Developer", "<p>We use Go</p>")},
+                  "6": self.job("Backend Developer", "<p>We use Go</p>"),
+                  "7": self.job("Head Chef", "<p>Elixir cocktails</p>")},
         )
         with mock.patch.object(bs, "within_window", lambda posted, hours: posted >= "2026-12-20"):
             jobs, counts = sb.scrape(browser, self.CFG, [])
         self.assertEqual(sorted(j["external_id"] for j in jobs), ["seek-1", "seek-5"])
-        self.assertEqual(counts, {"Software Engineer": 4, "Elixir (remote)": 3})
+        self.assertEqual(counts, {"Software Engineer": 4, "Elixir (remote)": 4})
+        self.assertNotIn("7", browser.fetched)  # not a role title: no details requested
+
+    def test_a_page_off_seek_stops_the_run(self):
+        local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        browser = FakeBrowser(pages={local: [("1", "Software Engineer")]}, jobs={}, host="example.com")
+        with self.assertRaises(sb.BrowserError):
+            sb.scrape(browser, self.CFG, [])
+
+    def test_graphql_errors_stop_the_run_but_a_removed_posting_is_skipped(self):
+        browser = FakeBrowser(pages={}, jobs={"1": None},
+                              body={"errors": [{"message": "boom"}], "data": {"jobDetails": None}})
+        with self.assertRaises(sb.BrowserError):
+            sb.fetch_job(browser, "1")
+        browser = FakeBrowser(pages={}, jobs={"1": None}, body={"data": {"jobDetails": {"job": None}}})
+        self.assertIsNone(sb.fetch_job(browser, "1"))
 
     def test_a_challenge_stops_the_run(self):
         browser = FakeBrowser(pages={}, jobs={}, challenge=True)

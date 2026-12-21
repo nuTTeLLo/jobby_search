@@ -31,7 +31,7 @@ for tool in terminal-browser rex; do
 done
 
 python="$(command -v python3)"
-mkdir -p "$app" "$logs"
+mkdir -p "$app" "$logs" "$HOME/.local/bin" "$(dirname "$plist")"
 if [ ! -x "$app/venv/bin/python" ]; then
     echo "Creating the venv with $python..."
     "$python" -m venv "$app/venv"
