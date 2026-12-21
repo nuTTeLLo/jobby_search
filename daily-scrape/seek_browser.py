@@ -62,6 +62,7 @@ READ_PAGE_JS = """(() => JSON.stringify({
 
 # Runs in a Seek page: the same GraphQL call Seek's own job page makes.
 DETAILS_JS = """(async () => {
+  if (!%s.includes(location.hostname)) return JSON.stringify({host: location.hostname});
   const r = await fetch('/graphql', {
     method: 'POST',
     headers: {'Content-Type': 'application/json', 'seek-request-brand': 'seek',
@@ -258,7 +259,7 @@ def fetch_job(browser, job_id):
 
     A reply from off Seek raises BrowserError. Anything else unusable (a non-200,
     GraphQL errors, an unreadable or incomplete body) raises DetailsUnavailable."""
-    result = browser.eval(DETAILS_JS % (json.dumps(job_id), json.dumps(DETAILS_QUERY)))
+    result = browser.eval(DETAILS_JS % (json.dumps(list(SEEK_HOSTS)), json.dumps(job_id), json.dumps(DETAILS_QUERY)))
     if not on_seek(result.get("host") or ""):
         raise BrowserError("jobDetails ran on %s, not Seek" % (result.get("host") or "no page"))
     if result.get("status") != 200:
@@ -279,7 +280,31 @@ def fetch_job(browser, job_id):
         return None
     if not isinstance(job, dict):
         raise DetailsUnavailable("job is %s" % type(job).__name__)
+    problem = job_shape_problem(job)
+    if problem:
+        raise DetailsUnavailable(problem)
     return job
+
+
+# jobDetails' fields and their types; any may be null. Nested: (object field, its field).
+JOB_FIELDS = {"title": str, "isLinkOut": bool, "content": str}
+JOB_NESTED = {"advertiser": "name", "location": "label", "listedAt": "dateTimeUtc"}
+
+
+def job_shape_problem(job):
+    """Why a jobDetails job can't be used as one, or None."""
+    for field, kind in JOB_FIELDS.items():
+        if job.get(field) is not None and not isinstance(job[field], kind):
+            return "%s is %s" % (field, type(job[field]).__name__)
+    for field, inner in JOB_NESTED.items():
+        value = job.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, dict):
+            return "%s is %s" % (field, type(value).__name__)
+        if value.get(inner) is not None and not isinstance(value[inner], str):
+            return "%s.%s is %s" % (field, inner, type(value[inner]).__name__)
+    return None
 
 
 def posted_date(listed_at):
@@ -357,17 +382,14 @@ def scrape(browser, cfg, warnings, verbose=False):
                         and not niche_role_re.search(title)):
                     continue
                 if job_id not in details:
-                    if failures_in_a_row >= MAX_DETAIL_FAILURES:
-                        continue
                     try:
                         details[job_id] = fetch_job(browser, job_id)
                         failures_in_a_row = 0
                     except DetailsUnavailable as exc:
                         failures_in_a_row += 1
                         warnings.append("seek %s (%s): details unavailable (%s); skipped" % (job_id, title, exc))
-                        if failures_in_a_row == MAX_DETAIL_FAILURES:
-                            warnings.append("%d details failures in a row; no more details were asked for"
-                                            % MAX_DETAIL_FAILURES)
+                        if failures_in_a_row >= MAX_DETAIL_FAILURES:
+                            raise BrowserError("%d details failures in a row" % MAX_DETAIL_FAILURES)
                         continue
                     finally:
                         time.sleep(random.uniform(1.5, 3.0))

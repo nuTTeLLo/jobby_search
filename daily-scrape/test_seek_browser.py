@@ -173,15 +173,25 @@ class ScrapeTest(unittest.TestCase):
         with self.assertRaises(sb.DetailsUnavailable):
             fetch({"data": {"jobDetails": {"job": {"title": "x"}}}}, status=500)
 
-    def test_details_failures_skip_postings_and_stop_asking_after_three(self):
+    def test_details_failures_skip_postings_and_stop_the_run_after_three(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
         browser = FakeBrowser(pages={local: [(str(i), "Software Engineer") for i in range(1, 6)]},
                               jobs={str(i): None for i in range(1, 6)}, body={"data": {}})
         warnings = []
         jobs, _, stopped = sb.scrape(browser, self.CFG, warnings)
-        self.assertEqual((jobs, stopped), ([], None))
+        self.assertEqual(jobs, [])
+        self.assertIn("in a row", stopped)
         self.assertEqual(browser.fetched, ["1", "2", "3"])
-        self.assertTrue(any("in a row" in w for w in warnings))
+
+    def test_badly_typed_details_are_unavailable(self):
+        for job in ({"title": 5}, {"isLinkOut": "yes"}, {"advertiser": "Acme"},
+                    {"location": {"label": 3}}, {"listedAt": {"dateTimeUtc": 0}}):
+            self.assertIsNotNone(sb.job_shape_problem(job), job)
+        self.assertIsNone(sb.job_shape_problem({"title": None, "advertiser": None, "location": {"label": None}}))
+
+    def test_details_are_not_requested_off_seek(self):
+        js = sb.DETAILS_JS % (json.dumps(list(sb.SEEK_HOSTS)), json.dumps("1"), json.dumps("q"))
+        self.assertLess(js.index("location.hostname"), js.index("fetch("))
 
     def test_graphql_title_is_filtered_too(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
