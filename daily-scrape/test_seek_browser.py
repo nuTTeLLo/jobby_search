@@ -146,7 +146,8 @@ class ScrapeTest(unittest.TestCase):
                   "7": self.job("Head Chef", "<p>Elixir cocktails</p>")},
         )
         with mock.patch.object(bs, "within_window", lambda posted, hours: posted >= "2026-12-20"):
-            jobs, counts = sb.scrape(browser, self.CFG, [])
+            jobs, counts, stopped = sb.scrape(browser, self.CFG, [])
+        self.assertIsNone(stopped)
         self.assertEqual(sorted(j["external_id"] for j in jobs), ["seek-1", "seek-5"])
         self.assertEqual(counts, {"Software Engineer": 4, "Elixir (remote)": 4})
         self.assertNotIn("7", browser.fetched)  # not a role title: no details requested
@@ -154,21 +155,46 @@ class ScrapeTest(unittest.TestCase):
     def test_a_page_off_seek_stops_the_run(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
         browser = FakeBrowser(pages={local: [("1", "Software Engineer")]}, jobs={}, host="example.com")
-        with self.assertRaises(sb.BrowserError):
-            sb.scrape(browser, self.CFG, [])
+        jobs, _, stopped = sb.scrape(browser, self.CFG, [])
+        self.assertEqual(jobs, [])
+        self.assertIn("not Seek", stopped)
 
-    def test_graphql_errors_stop_the_run_but_a_removed_posting_is_skipped(self):
-        browser = FakeBrowser(pages={}, jobs={"1": None},
-                              body={"errors": [{"message": "boom"}], "data": {"jobDetails": None}})
-        with self.assertRaises(sb.BrowserError):
-            sb.fetch_job(browser, "1")
-        browser = FakeBrowser(pages={}, jobs={"1": None}, body={"data": {"jobDetails": {"job": None}}})
-        self.assertIsNone(sb.fetch_job(browser, "1"))
+    def test_only_an_explicit_null_job_is_a_removal(self):
+        def fetch(body, status=200):
+            browser = FakeBrowser(pages={}, jobs={"1": None}, body=body)
+            browser.eval = lambda js: {"status": status, "host": "au.seek.com", "body": body}
+            return sb.fetch_job(browser, "1")
+
+        self.assertIsNone(fetch({"data": {"jobDetails": {"job": None}}}))
+        for body in ({"errors": [{"message": "boom"}], "data": {"jobDetails": None}},
+                     {"data": {}}, {"data": {"jobDetails": {}}}, None):
+            with self.assertRaises(sb.DetailsUnavailable):
+                fetch(body)
+        with self.assertRaises(sb.DetailsUnavailable):
+            fetch({"data": {"jobDetails": {"job": {"title": "x"}}}}, status=500)
+
+    def test_details_failures_skip_postings_and_stop_asking_after_three(self):
+        local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        browser = FakeBrowser(pages={local: [(str(i), "Software Engineer") for i in range(1, 6)]},
+                              jobs={str(i): None for i in range(1, 6)}, body={"data": {}})
+        warnings = []
+        jobs, _, stopped = sb.scrape(browser, self.CFG, warnings)
+        self.assertEqual((jobs, stopped), ([], None))
+        self.assertEqual(browser.fetched, ["1", "2", "3"])
+        self.assertTrue(any("in a row" in w for w in warnings))
+
+    def test_graphql_title_is_filtered_too(self):
+        local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        browser = FakeBrowser(pages={local: [("1", "Software Engineer")]},
+                              jobs={"1": self.job("Software Engineer Intern")})
+        with mock.patch.object(bs, "within_window", lambda posted, hours: True):
+            jobs, _, _ = sb.scrape(browser, self.CFG, [])
+        self.assertEqual(jobs, [])
 
     def test_a_challenge_stops_the_run(self):
         browser = FakeBrowser(pages={}, jobs={}, challenge=True)
-        with self.assertRaises(sb.BrowserError):
-            sb.scrape(browser, self.CFG, [])
+        _, _, stopped = sb.scrape(browser, self.CFG, [])
+        self.assertIn("challenge", stopped)
 
 
 if __name__ == "__main__":

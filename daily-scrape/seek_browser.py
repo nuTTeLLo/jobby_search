@@ -78,6 +78,15 @@ class BrowserError(Exception):
     """The browser is missing, hung, off Seek, or showed a Cloudflare challenge."""
 
 
+class DetailsUnavailable(Exception):
+    """One posting's jobDetails could not be read; that posting is skipped."""
+
+
+# After this many details failures in a row it is Seek or the browser, not the
+# postings: stop asking, and send what has been gathered.
+MAX_DETAIL_FAILURES = 3
+
+
 # The hosts Seek's site is served from (www.seek.com.au redirects to au.seek.com).
 SEEK_HOSTS = ("www.seek.com.au", "au.seek.com")
 # Never handed to rex or terminal-browser: they need none of the job's secrets.
@@ -244,23 +253,30 @@ def read_search(browser, cfg, search, warnings):
 
 
 def fetch_job(browser, job_id):
-    """jobDetails for one posting, or None if Seek has taken it down.
+    """jobDetails for one posting, or None only when Seek says it has been taken
+    down (an explicit null job, with no errors).
 
-    A reply from off Seek, a non-200, or GraphQL errors with no job raise
-    BrowserError: the run then says so, instead of dropping postings quietly."""
+    A reply from off Seek raises BrowserError. Anything else unusable (a non-200,
+    GraphQL errors, an unreadable or incomplete body) raises DetailsUnavailable."""
     result = browser.eval(DETAILS_JS % (json.dumps(job_id), json.dumps(DETAILS_QUERY)))
     if not on_seek(result.get("host") or ""):
         raise BrowserError("jobDetails ran on %s, not Seek" % (result.get("host") or "no page"))
     if result.get("status") != 200:
-        raise BrowserError("Seek's jobDetails answered HTTP %s" % result.get("status"))
-    body = result.get("body") or {}
-    job = ((body.get("data") or {}).get("jobDetails") or {}).get("job")
-    if isinstance(job, dict):
-        return job
+        raise DetailsUnavailable("HTTP %s" % result.get("status"))
+    body = result.get("body")
+    if not isinstance(body, dict):
+        raise DetailsUnavailable("unreadable reply")
     if body.get("errors"):
-        raise BrowserError("Seek's jobDetails for %s returned errors: %s"
-                           % (job_id, json.dumps(body["errors"])[:200]))
-    return None  # null with no errors: the posting has been taken down
+        raise DetailsUnavailable("errors %s" % json.dumps(body["errors"])[:200])
+    details = (body.get("data") or {}).get("jobDetails")
+    if not isinstance(details, dict) or "job" not in details:
+        raise DetailsUnavailable("reply without jobDetails.job")
+    job = details["job"]
+    if job is None:
+        return None
+    if not isinstance(job, dict):
+        raise DetailsUnavailable("job is %s" % type(job).__name__)
+    return job
 
 
 def posted_date(listed_at):
@@ -305,46 +321,72 @@ def to_posting(job_id, card_title, job):
 
 
 def scrape(browser, cfg, warnings, verbose=False):
-    """Every Seek posting worth sending, as ingest rows, and per-search counts."""
+    """Every Seek posting worth sending, as ingest rows; per-search counts; and why
+    the scrape stopped early (None if it did not).
+
+    A challenge, a page off Seek or a hung browser stops it, but the postings
+    already gathered are still returned, to be sent."""
     include_re = re.compile(cfg["title_include"], re.I)
     niche_role_re = re.compile(cfg.get("niche_role_title", cfg["title_include"]), re.I)
     exclude_re = re.compile(cfg["title_exclude"], re.I) if cfg.get("title_exclude") else None
 
+    def title_passes(search, title):
+        if search.scope == bs.SCOPE_LOCAL and not include_re.search(title):
+            return False
+        return not (exclude_re and exclude_re.search(title))
+
     counts, jobs, details = {}, {}, {}
-    for search in bs.planned_searches(cfg, "seek"):
-        cards = read_search(browser, cfg, search, warnings)
-        counts[bs.search_label(search)] = len(cards)
-        if verbose:
-            print("  seek '%s' -> %d" % (bs.search_label(search), len(cards)), file=sys.stderr)
-        for job_id, title in cards:
-            if job_id in jobs or not title:
-                continue
-            if search.scope == bs.SCOPE_LOCAL and not include_re.search(title):
-                continue
-            if exclude_re and exclude_re.search(title):
-                continue
-            # A niche posting must name the term in its title or else in its
-            # description, and only a title that looks like the right kind of job is
-            # worth a description request (as in board_scrape's matches_niche).
-            if (search.scope != bs.SCOPE_LOCAL and not bs.names_term(search.term, title)
-                    and not niche_role_re.search(title)):
-                continue
-            if job_id not in details:
-                details[job_id] = fetch_job(browser, job_id)
-                time.sleep(random.uniform(1.5, 3.0))
-            job = details[job_id]
-            if job is None:
-                continue
-            posting = to_posting(job_id, title, job)
-            if not bs.within_window(posting["posted_date"], cfg["hours_old"]):
-                continue
-            if search.scope != bs.SCOPE_LOCAL and not bs.matches_niche(
-                search.term, posting["job_title"], niche_role_re, lambda: posting["description"]
-            ):
-                continue
-            jobs[job_id] = posting
-        time.sleep(random.uniform(3.0, 6.0))
-    return sorted(jobs.values(), key=lambda j: (j["company_name"].lower(), j["job_title"].lower())), counts
+    failures_in_a_row = 0
+    stopped = None
+    try:
+        for search in bs.planned_searches(cfg, "seek"):
+            cards = read_search(browser, cfg, search, warnings)
+            counts[bs.search_label(search)] = len(cards)
+            if verbose:
+                print("  seek '%s' -> %d" % (bs.search_label(search), len(cards)), file=sys.stderr)
+            for job_id, title in cards:
+                if job_id in jobs or not title or not title_passes(search, title):
+                    continue
+                # A niche posting must name the term in its title or else in its
+                # description, and only a title that looks like the right kind of
+                # job is worth a details request (as in board_scrape's matches_niche).
+                if (search.scope != bs.SCOPE_LOCAL and not bs.names_term(search.term, title)
+                        and not niche_role_re.search(title)):
+                    continue
+                if job_id not in details:
+                    if failures_in_a_row >= MAX_DETAIL_FAILURES:
+                        continue
+                    try:
+                        details[job_id] = fetch_job(browser, job_id)
+                        failures_in_a_row = 0
+                    except DetailsUnavailable as exc:
+                        failures_in_a_row += 1
+                        warnings.append("seek %s (%s): details unavailable (%s); skipped" % (job_id, title, exc))
+                        if failures_in_a_row == MAX_DETAIL_FAILURES:
+                            warnings.append("%d details failures in a row; no more details were asked for"
+                                            % MAX_DETAIL_FAILURES)
+                        continue
+                    finally:
+                        time.sleep(random.uniform(1.5, 3.0))
+                job = details[job_id]
+                if job is None:
+                    continue
+                posting = to_posting(job_id, title, job)
+                # Seek's own title can differ from the card's; it is what gets stored.
+                if not title_passes(search, posting["job_title"]):
+                    continue
+                if not bs.within_window(posting["posted_date"], cfg["hours_old"]):
+                    continue
+                if search.scope != bs.SCOPE_LOCAL and not bs.matches_niche(
+                    search.term, posting["job_title"], niche_role_re, lambda: posting["description"]
+                ):
+                    continue
+                jobs[job_id] = posting
+            time.sleep(random.uniform(3.0, 6.0))
+    except BrowserError as exc:
+        stopped = str(exc)
+    ordered = sorted(jobs.values(), key=lambda j: (j["company_name"].lower(), j["job_title"].lower()))
+    return ordered, counts, stopped
 
 
 def format_digest(jobs, counts, warnings, run_time):
@@ -398,19 +440,23 @@ def main():
     browser = None
     try:
         browser = Browser(find_browser(os.environ.get("SEEK_BROWSER_TAB") or DEFAULT_BROWSER_TAB))
-        jobs, counts = scrape(browser, cfg, warnings, verbose=args.verbose)
+        jobs, counts, stopped = scrape(browser, cfg, warnings, verbose=args.verbose)
     except BrowserError as exc:
         return fail(str(exc))
     finally:
         if browser:
             browser.done()
 
+    if stopped:
+        warnings.insert(0, "stopped early: %s" % stopped)
     print(format_digest(jobs, counts, warnings, run_time))
-    if not any(counts.values()):
+    if stopped and not jobs:
+        return fail(stopped)
+    if not stopped and not any(counts.values()):
         return fail("every Seek search returned zero results; Seek's page may have changed")
     if args.dry_run:
         print("\nDry run: nothing posted to the tracker.")
-        return 0
+        return 1 if stopped else 0
 
     try:
         result = bs.post_jobs_with_retry(cfg, jobs)
@@ -419,7 +465,7 @@ def main():
     print("\nTracker: received=%s created=%s updated=%s pruned=%s" % (
         result.get("received", 0), result.get("created", 0), result.get("updated", 0), result.get("pruned", 0)))
     bs.send_telegram(cfg, format_telegram(jobs, result, warnings, run_time, cfg.get("discovered_url")))
-    return 0
+    return 1 if stopped else 0
 
 
 if __name__ == "__main__":
