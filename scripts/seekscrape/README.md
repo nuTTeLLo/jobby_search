@@ -25,7 +25,9 @@ instead: the node does not have the memory for it.
 
 It drives an ordinary browser: no fingerprint changes, and a Cloudflare challenge is
 never answered. A challenge, a missing tab or browser, a hung browser command or a
-run with no results ends the run with a Telegram warning instead. Seek's own terms
+run with no results ends the run with a Telegram warning instead. A failed run is
+tried once more 15 minutes later (`SEEK_RETRY_AFTER_SECONDS`), and each run looks
+back two days, so the next morning's also picks up what a failed one missed. Seek's own terms
 may not allow automated access; it is kept to a handful of page loads a day.
 
 ## Install

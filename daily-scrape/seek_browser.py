@@ -268,7 +268,10 @@ def fetch_job(browser, job_id):
         raise DetailsUnavailable("unreadable reply")
     if body.get("errors"):
         raise DetailsUnavailable("errors %s" % json.dumps(body["errors"])[:200])
-    details = (body.get("data") or {}).get("jobDetails")
+    data = body.get("data")
+    if not isinstance(data, dict):
+        raise DetailsUnavailable("reply without data")
+    details = data.get("jobDetails")
     if not isinstance(details, dict) or "job" not in details:
         raise DetailsUnavailable("reply without jobDetails.job")
     job = details["job"]

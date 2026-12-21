@@ -38,5 +38,23 @@ fi
 unset sa_token
 export JWT_SECRET
 
-echo "=== seek scrape $(date '+%Y-%m-%d %H:%M %Z')"
-exec "$app/venv/bin/python" "$app/seek_browser.py" --config "$app/config.json" "$@"
+scrape() {
+    echo "=== seek scrape $(date '+%Y-%m-%d %H:%M %Z')${1:+ ($1)}"
+    shift
+    "$app/venv/bin/python" "$app/seek_browser.py" --config "$app/config.json" "$@"
+}
+
+# launchd has no retry of its own (the CronJob it replaces does), so a failed run
+# gets one more go a little later; every POST is an upsert, so a repeat is safe.
+# Not for a dry run, which someone is watching.
+RETRY_AFTER_SECONDS="${SEEK_RETRY_AFTER_SECONDS:-900}"
+scrape "" "$@"
+status=$?
+case " $* " in *" --dry-run "*) exit "$status" ;; esac
+if [ "$status" -ne 0 ]; then
+    echo "seekscrape: exit $status; trying once more in $((RETRY_AFTER_SECONDS / 60))m" >&2
+    sleep "$RETRY_AFTER_SECONDS"
+    scrape "retry" "$@"
+    status=$?
+fi
+exit "$status"

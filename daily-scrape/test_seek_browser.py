@@ -167,7 +167,7 @@ class ScrapeTest(unittest.TestCase):
 
         self.assertIsNone(fetch({"data": {"jobDetails": {"job": None}}}))
         for body in ({"errors": [{"message": "boom"}], "data": {"jobDetails": None}},
-                     {"data": {}}, {"data": {"jobDetails": {}}}, None):
+                     {"data": {}}, {"data": {"jobDetails": {}}}, {"data": "x"}, {"data": None}, None):
             with self.assertRaises(sb.DetailsUnavailable):
                 fetch(body)
         with self.assertRaises(sb.DetailsUnavailable):
