@@ -398,7 +398,10 @@ def card_posting(card):
 
 def scrape(browser, cfg, warnings, verbose=False):
     """Every Seek posting worth sending, as ingest rows; per-search counts; and why
-    the scrape stopped early (None if it did not).
+    the run should count as failed (None if it should not).
+
+    Repeated details failures pause the details requests but not the searches:
+    the rest are sent from their cards, and the run still reports the failure.
 
     A challenge, a page off Seek or a hung browser stops it, but the postings
     already gathered are still returned, to be sent."""
@@ -414,6 +417,7 @@ def scrape(browser, cfg, warnings, verbose=False):
     counts, jobs, details = {}, {}, {}
     failures_in_a_row = 0
     stopped = None
+    details_paused = False
     try:
         for search in bs.planned_searches(cfg, "seek"):
             cards = read_search(browser, cfg, search, warnings)
@@ -430,7 +434,10 @@ def scrape(browser, cfg, warnings, verbose=False):
                 if (search.scope != bs.SCOPE_LOCAL and not bs.names_term(search.term, title)
                         and not niche_role_re.search(title)):
                     continue
-                if job_id not in details:
+                if job_id not in details and details_paused:
+                    # Seek's details are failing: stop asking, but keep discovering.
+                    details[job_id] = DetailsUnavailable("not asked; details paused")
+                elif job_id not in details:
                     try:
                         details[job_id] = fetch_job_with_retry(browser, job_id)
                         failures_in_a_row = 0
@@ -438,7 +445,10 @@ def scrape(browser, cfg, warnings, verbose=False):
                         failures_in_a_row += 1
                         details[job_id] = exc
                         if failures_in_a_row >= MAX_DETAIL_FAILURES:
-                            raise BrowserError("%d details failures in a row" % MAX_DETAIL_FAILURES)
+                            details_paused = True
+                            stopped = ("%d details failures in a row; later postings were sent from their "
+                                       "cards, and niche ones needing a description were skipped"
+                                       % MAX_DETAIL_FAILURES)
                     finally:
                         time.sleep(random.uniform(1.5, 3.0))
                 job = details[job_id]
@@ -471,7 +481,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                 jobs[job_id] = posting
             time.sleep(random.uniform(3.0, 6.0))
     except BrowserError as exc:
-        stopped = str(exc)
+        stopped = str(exc) if not stopped else "%s; then %s" % (stopped, exc)
     ordered = sorted(jobs.values(), key=lambda j: (j["company_name"].lower(), j["job_title"].lower()))
     return ordered, counts, stopped
 
@@ -525,6 +535,9 @@ def main():
     # the Mac only an explicitly configured one may receive a signed session.
     if not os.environ.get("TRACKER_URL") and "tracker_url" not in missing:
         missing.insert(0, "TRACKER_URL")
+    elif os.environ.get("TRACKER_URL") and urllib.parse.urlsplit(cfg["tracker_url"]).scheme != "https":
+        # The Mac reaches the tracker over the network, so the session goes over TLS.
+        missing.insert(0, "an https TRACKER_URL")
     if missing and not args.dry_run:
         return fail("missing tracker settings: %s (see ~/Library/Logs/JobSearch/seek_scrape.err.log)"
                     % ", ".join(missing))

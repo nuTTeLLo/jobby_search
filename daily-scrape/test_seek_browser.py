@@ -173,14 +173,14 @@ class ScrapeTest(unittest.TestCase):
         with self.assertRaises(sb.DetailsUnavailable):
             fetch({"data": {"jobDetails": {"job": {"title": "x"}}}}, status=500)
 
-    def test_details_failures_stop_the_run_after_three(self):
+    def test_three_details_failures_pause_details_but_not_discovery(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
         browser = FakeBrowser(pages={local: [(str(i), "Software Engineer") for i in range(1, 6)]},
                               jobs={str(i): None for i in range(1, 6)}, body={"data": {}})
         jobs, _, stopped = sb.scrape(browser, self.CFG, [])
         self.assertIn("in a row", stopped)
-        self.assertEqual(browser.fetched, ["1", "1", "2", "2", "3", "3"])  # each asked twice
-        self.assertEqual([j["external_id"] for j in jobs], ["seek-1", "seek-2"])  # sent before the stop
+        self.assertEqual(browser.fetched, ["1", "1", "2", "2", "3", "3"])  # each asked twice, then paused
+        self.assertEqual([j["external_id"] for j in jobs], ["seek-%d" % i for i in range(1, 6)])
 
     def test_a_local_listing_without_details_is_sent_from_its_card(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
@@ -220,6 +220,21 @@ class ScrapeTest(unittest.TestCase):
             self.assertEqual(sb.main(), 1)
         find.assert_not_called()
         self.assertIn("TRACKER_URL", send.call_args[0][1])
+
+    def test_the_mac_tracker_url_must_be_https(self):
+        env = {"TRACKER_USER_ID": "u", "TRACKER_EMAIL": "e", "JWT_SECRET": "s", "TRACKER_URL": "http://tracker"}
+        with mock.patch.dict(sb.os.environ, env), mock.patch.object(sb.sys, "argv", ["seek_browser.py"]), \
+                mock.patch.object(bs, "send_telegram") as send, mock.patch.object(sb, "find_browser") as find:
+            self.assertEqual(sb.main(), 1)
+        find.assert_not_called()
+        self.assertIn("https", send.call_args[0][1])
+
+    def test_the_tracker_post_refuses_redirects(self):
+        handler = bs._NoRedirect()
+        req = bs.urllib.request.Request("https://tracker/api/discovered-jobs", data=b"{}",
+                                        headers={"Authorization": "Bearer t"})
+        with self.assertRaises(bs.urllib.error.HTTPError):
+            handler.redirect_request(req, None, 302, "Found", {}, "http://elsewhere/")
 
     def test_card_listing_label_becomes_a_melbourne_date(self):
         now = sb.datetime(2026, 12, 22, 9, 15, tzinfo=sb.MELBOURNE)
