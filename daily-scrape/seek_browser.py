@@ -155,10 +155,10 @@ def block_ttys(session_id, block_ids, rex="rex"):
 
 
 def pick_browser(listing, window_ids, ttys):
-    """The key of the terminal-browser instance shown in one of these Rex windows."""
+    """The terminal-browser instance (its ls entry) shown in one of these Rex windows."""
     for browser in listing.get("browsers", []):
         if (browser.get("pane") or {}).get("tab") in window_ids or browser.get("tty") in ttys:
-            return browser["key"]
+            return browser
     return None
 
 
@@ -171,15 +171,30 @@ def find_browser(label):
     for session_id, _, blocks in windows:
         ttys |= block_ttys(session_id, blocks)
     listing = json.loads(run_command(["terminal-browser", "ls", "--all", "--json"]))
-    key = pick_browser(listing, window_ids, ttys)
-    if not key:
+    entry = pick_browser(listing, window_ids, ttys)
+    if not entry:
         raise BrowserError("the Rex tab %r has no terminal-browser running; start one there" % label)
-    return key
+    return entry
 
 
 class Browser:
     def __init__(self, key):
         self.key = key
+
+    def prepare(self, entry, label):
+        """Make sure the browser has a page to work in and answers.
+
+        A page can close or crash between runs, leaving the browser with no tab, in
+        which every action times out; a fresh one fixes that. A browser that still
+        does not answer has to be restarted by hand in its Rex tab."""
+        try:
+            if not entry.get("tabs"):
+                run_command(["terminal-browser", "new-tab", "--browser", self.key, SEEK_HOST + "/"])
+                time.sleep(PAGE_SETTLE_SECONDS)
+            self.action("eval", "location.hostname")
+        except BrowserError as exc:
+            raise BrowserError("the terminal-browser in the Rex tab %r is not answering (%s); quit it and "
+                               "run terminal-browser open https://www.seek.com.au/ there again" % (label, exc))
 
     def action(self, *command):
         return run_command(["terminal-browser", "action", "--browser", self.key, "--", *command])
@@ -544,7 +559,10 @@ def main():
 
     browser = None
     try:
-        browser = Browser(find_browser(os.environ.get("SEEK_BROWSER_TAB") or DEFAULT_BROWSER_TAB))
+        label = os.environ.get("SEEK_BROWSER_TAB") or DEFAULT_BROWSER_TAB
+        entry = find_browser(label)
+        browser = Browser(entry["key"])
+        browser.prepare(entry, label)
         jobs, counts, stopped = scrape(browser, cfg, warnings, verbose=args.verbose)
     except BrowserError as exc:
         return fail(str(exc))

@@ -27,8 +27,8 @@ class BrowserLookupTest(unittest.TestCase):
     ]}
 
     def test_picks_the_browser_by_pane_or_tty(self):
-        self.assertEqual(sb.pick_browser(self.LISTING, ["window:other"], set()), "1-1")
-        self.assertEqual(sb.pick_browser(self.LISTING, ["window:jobs"], {"/dev/ttys025"}), "1-2")
+        self.assertEqual(sb.pick_browser(self.LISTING, ["window:other"], set())["key"], "1-1")
+        self.assertEqual(sb.pick_browser(self.LISTING, ["window:jobs"], {"/dev/ttys025"})["key"], "1-2")
 
     def test_none_when_the_tab_has_no_browser(self):
         self.assertIsNone(sb.pick_browser(self.LISTING, ["window:empty"], {"/dev/ttys099"}))
@@ -51,7 +51,28 @@ class BrowserLookupTest(unittest.TestCase):
 
         with mock.patch.object(sb, "run_command", run):
             self.assertEqual(sb.rex_windows("job-browser"), [("s2", "w2", ["b1"])])
-            self.assertEqual(sb.find_browser("job-browser"), "1-2")
+            self.assertEqual(sb.find_browser("job-browser")["key"], "1-2")
+
+    def test_prepare_opens_a_tab_when_there_is_none_and_checks_it_answers(self):
+        calls = []
+
+        def run(args, timeout=None):
+            calls.append(args[:2])
+            return json.dumps("au.seek.com")
+
+        with mock.patch.object(sb, "run_command", run), mock.patch.object(sb.time, "sleep"):
+            sb.Browser("1-2").prepare({"tabs": []}, "job-browser")
+        self.assertEqual(calls, [["terminal-browser", "new-tab"], ["terminal-browser", "action"]])
+
+    def test_prepare_names_the_fix_when_the_browser_does_not_answer(self):
+        def run(args, timeout=None):
+            raise sb.BrowserError("control request timed out")
+
+        with mock.patch.object(sb, "run_command", run):
+            with self.assertRaisesRegex(sb.BrowserError, "quit it"):
+                sb.Browser("1-2").prepare({"tabs": [{"id": 1}]}, "job-browser")
+            with self.assertRaisesRegex(sb.BrowserError, "quit it"):
+                sb.Browser("1-2").prepare({"tabs": []}, "job-browser")
 
 
 class CommandTest(unittest.TestCase):
