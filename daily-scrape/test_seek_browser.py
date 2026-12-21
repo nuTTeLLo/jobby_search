@@ -173,15 +173,30 @@ class ScrapeTest(unittest.TestCase):
         with self.assertRaises(sb.DetailsUnavailable):
             fetch({"data": {"jobDetails": {"job": {"title": "x"}}}}, status=500)
 
-    def test_details_failures_skip_postings_and_stop_the_run_after_three(self):
+    def test_details_failures_stop_the_run_after_three(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
         browser = FakeBrowser(pages={local: [(str(i), "Software Engineer") for i in range(1, 6)]},
                               jobs={str(i): None for i in range(1, 6)}, body={"data": {}})
-        warnings = []
-        jobs, _, stopped = sb.scrape(browser, self.CFG, warnings)
-        self.assertEqual(jobs, [])
+        jobs, _, stopped = sb.scrape(browser, self.CFG, [])
         self.assertIn("in a row", stopped)
         self.assertEqual(browser.fetched, ["1", "2", "3"])
+        self.assertEqual([j["external_id"] for j in jobs], ["seek-1", "seek-2"])  # sent before the stop
+
+    def test_a_local_listing_without_details_is_sent_from_its_card(self):
+        local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        browser = FakeBrowser(pages={local: [("1", "Software Engineer")]}, jobs={"1": None}, body={"data": {}})
+        warnings = []
+        jobs, _, stopped = sb.scrape(browser, self.CFG, warnings)
+        self.assertIsNone(stopped)
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual((jobs[0]["apply_type"], jobs[0]["description"]), (bs.APPLY_UNKNOWN, ""))
+        self.assertTrue(any("card only" in w for w in warnings))
+
+    def test_a_niche_listing_without_details_is_skipped(self):
+        remote = sb.search_url(self.CFG, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
+        browser = FakeBrowser(pages={remote: [("1", "Backend Developer")]}, jobs={"1": None}, body={"data": {}})
+        jobs, _, _ = sb.scrape(browser, self.CFG, [])
+        self.assertEqual(jobs, [])
 
     def test_badly_typed_details_are_unavailable(self):
         for job in ({"title": 5}, {"isLinkOut": "yes"}, {"advertiser": "Acme"},

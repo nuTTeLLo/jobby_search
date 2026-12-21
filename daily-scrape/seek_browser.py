@@ -57,6 +57,8 @@ READ_PAGE_JS = """(() => JSON.stringify({
   cards: [...document.querySelectorAll('article[data-job-id]')].map(e => ({
     id: e.dataset.jobId,
     title: ((e.querySelector('[data-automation=jobTitle]') || {}).textContent || '').trim(),
+    company: ((e.querySelector('[data-automation=jobCompany]') || {}).textContent || '').trim(),
+    location: ((e.querySelector('[data-automation=jobLocation]') || {}).textContent || '').trim(),
   })),
 }))()"""
 
@@ -231,8 +233,8 @@ def search_url(cfg, search, page=1):
 
 
 def read_search(browser, cfg, search, warnings):
-    """[(id, title)] from every page of one search, stopping at the first page with
-    nothing new. A challenge raises BrowserError, which ends the run."""
+    """The job cards ({id, title, company, location}) from every page of one search,
+    stopping at the first page with nothing new. A challenge raises BrowserError."""
     seen, cards = set(), []
     for page in range(1, MAX_PAGES + 1):
         browser.open(search_url(cfg, search, page))
@@ -243,7 +245,8 @@ def read_search(browser, cfg, search, warnings):
             raise BrowserError("Seek showed a Cloudflare challenge (%s); not answering it" % result.get("title"))
         new = [c for c in result.get("cards", []) if c.get("id") and c["id"] not in seen]
         seen.update(c["id"] for c in new)
-        cards += [(c["id"], c.get("title") or "") for c in new]
+        cards += [{"id": c["id"], "title": c.get("title") or "", "company": c.get("company") or "",
+                   "location": c.get("location") or ""} for c in new]
         if len(new) < 15:  # a short page is the last one
             break
         time.sleep(random.uniform(3.0, 6.0))
@@ -348,6 +351,22 @@ def to_posting(job_id, card_title, job):
     }
 
 
+def card_posting(card):
+    """An ingest row from a search card alone, for when jobDetails can't be read."""
+    return {
+        "external_id": bs.SITES["seek"]["external_prefix"] + card["id"],
+        "job_title": card["title"],
+        "company_name": card.get("company") or "",
+        "location": card.get("location") or "",
+        "job_url": "%s/job/%s" % (SEEK_HOST, card["id"]),
+        "apply_url": "",
+        "source": "seek",
+        "posted_date": "",  # Seek's date filter on the search already bounds it
+        "apply_type": bs.APPLY_UNKNOWN,
+        "description": "",
+    }
+
+
 def scrape(browser, cfg, warnings, verbose=False):
     """Every Seek posting worth sending, as ingest rows; per-search counts; and why
     the scrape stopped early (None if it did not).
@@ -372,7 +391,8 @@ def scrape(browser, cfg, warnings, verbose=False):
             counts[bs.search_label(search)] = len(cards)
             if verbose:
                 print("  seek '%s' -> %d" % (bs.search_label(search), len(cards)), file=sys.stderr)
-            for job_id, title in cards:
+            for card in cards:
+                job_id, title = card["id"], card["title"]
                 if job_id in jobs or not title or not title_passes(search, title):
                     continue
                 # A niche posting must name the term in its title or else in its
@@ -387,14 +407,24 @@ def scrape(browser, cfg, warnings, verbose=False):
                         failures_in_a_row = 0
                     except DetailsUnavailable as exc:
                         failures_in_a_row += 1
-                        warnings.append("seek %s (%s): details unavailable (%s); skipped" % (job_id, title, exc))
+                        details[job_id] = exc
                         if failures_in_a_row >= MAX_DETAIL_FAILURES:
                             raise BrowserError("%d details failures in a row" % MAX_DETAIL_FAILURES)
-                        continue
                     finally:
                         time.sleep(random.uniform(1.5, 3.0))
                 job = details[job_id]
                 if job is None:
+                    continue
+                if isinstance(job, DetailsUnavailable):
+                    # A local listing qualifies on its card alone, so it still goes in,
+                    # as the board scrape sent results it could not enrich: unknown
+                    # apply type, no description. A niche one needs its description.
+                    if search.scope != bs.SCOPE_LOCAL:
+                        warnings.append("seek %s (%s): details unavailable (%s); skipped" % (job_id, title, job))
+                        continue
+                    warnings.append("seek %s (%s): details unavailable (%s); sent from its card only"
+                                    % (job_id, title, job))
+                    jobs[job_id] = card_posting(card)
                     continue
                 posting = to_posting(job_id, title, job)
                 # Seek's own title can differ from the card's; it is what gets stored.
@@ -435,7 +465,8 @@ def format_telegram(jobs, result, warnings, run_time, discovered_url):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    # No abbreviations: run.sh tells a dry run by the exact --dry-run, to skip its retry.
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     ap.add_argument("--config", default=os.path.join(bs.SCRIPT_DIR, "config.json"))
     ap.add_argument("--dry-run", action="store_true", help="scrape and print, but post and send nothing")
     ap.add_argument("--verbose", action="store_true", help="per-search counts on stderr")
