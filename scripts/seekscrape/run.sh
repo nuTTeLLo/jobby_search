@@ -16,6 +16,9 @@ export PATH="/opt/homebrew/bin:/etc/profiles/per-user/$USER/bin:$HOME/.local/bin
 load_settings() {
     # Nothing here exits on a failure: a setting that can't be loaded is passed on blank,
     # and the scrape reports it on Telegram, which a shell exit here could not.
+    # Cleared first, so a retry never reuses what an earlier load left behind.
+    unset TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TRACKER_URL TRACKER_USER_ID TRACKER_EMAIL \
+        DISCOVERED_URL OP_ENVIRONMENT
     set -a
     # TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (optional; no file means no summary)
     telegram="$HOME/.config/jobsearch/telegram.env"

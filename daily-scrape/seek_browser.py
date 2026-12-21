@@ -27,7 +27,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import board_scrape as bs
@@ -59,6 +59,7 @@ READ_PAGE_JS = """(() => JSON.stringify({
     title: ((e.querySelector('[data-automation=jobTitle]') || {}).textContent || '').trim(),
     company: ((e.querySelector('[data-automation=jobCompany]') || {}).textContent || '').trim(),
     location: ((e.querySelector('[data-automation=jobLocation]') || {}).textContent || '').trim(),
+    listed: ((e.querySelector('[data-automation=jobListingDate]') || {}).textContent || '').trim(),
   })),
 }))()"""
 
@@ -246,7 +247,7 @@ def read_search(browser, cfg, search, warnings):
         new = [c for c in result.get("cards", []) if c.get("id") and c["id"] not in seen]
         seen.update(c["id"] for c in new)
         cards += [{"id": c["id"], "title": c.get("title") or "", "company": c.get("company") or "",
-                   "location": c.get("location") or ""} for c in new]
+                   "location": c.get("location") or "", "listed": c.get("listed") or ""} for c in new]
         if len(new) < 15:  # a short page is the last one
             break
         time.sleep(random.uniform(3.0, 6.0))
@@ -351,6 +352,19 @@ def to_posting(job_id, card_title, job):
     }
 
 
+LISTED_RE = re.compile(r"^(\d+)\s*([mhd])\w*\s+ago$", re.I)
+
+
+def listed_date(label, now=None):
+    """The Melbourne date of a card's "15h ago" / "3d ago" label, or "" if unreadable."""
+    match = LISTED_RE.match((label or "").strip())
+    if not match:
+        return ""
+    amount, unit = int(match.group(1)), match.group(2).lower()
+    delta = timedelta(minutes=amount) if unit == "m" else timedelta(hours=amount) if unit == "h" else timedelta(days=amount)
+    return ((now or datetime.now(MELBOURNE)) - delta).astimezone(MELBOURNE).date().isoformat()
+
+
 def card_posting(card):
     """An ingest row from a search card alone, for when jobDetails can't be read."""
     return {
@@ -361,7 +375,8 @@ def card_posting(card):
         "job_url": "%s/job/%s" % (SEEK_HOST, card["id"]),
         "apply_url": "",
         "source": "seek",
-        "posted_date": "",  # Seek's date filter on the search already bounds it
+        # From the card's "15h ago": a blank date would replace one already stored.
+        "posted_date": listed_date(card.get("listed")),
         "apply_type": bs.APPLY_UNKNOWN,
         "description": "",
     }
@@ -416,10 +431,11 @@ def scrape(browser, cfg, warnings, verbose=False):
                 if job is None:
                     continue
                 if isinstance(job, DetailsUnavailable):
-                    # A local listing qualifies on its card alone, so it still goes in,
-                    # as the board scrape sent results it could not enrich: unknown
-                    # apply type, no description. A niche one needs its description.
-                    if search.scope != bs.SCOPE_LOCAL:
+                    # A local listing, or a niche one whose title names the term,
+                    # qualifies on its card alone, so it still goes in, as the board
+                    # scrape sent results it could not enrich: unknown apply type, no
+                    # description. Any other niche one needs its description to qualify.
+                    if search.scope != bs.SCOPE_LOCAL and not bs.names_term(search.term, title):
                         warnings.append("seek %s (%s): details unavailable (%s); skipped" % (job_id, title, job))
                         continue
                     warnings.append("seek %s (%s): details unavailable (%s); sent from its card only"

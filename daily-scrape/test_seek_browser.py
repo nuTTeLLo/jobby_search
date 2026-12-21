@@ -192,6 +192,19 @@ class ScrapeTest(unittest.TestCase):
         self.assertEqual((jobs[0]["apply_type"], jobs[0]["description"]), (bs.APPLY_UNKNOWN, ""))
         self.assertTrue(any("card only" in w for w in warnings))
 
+    def test_a_niche_listing_naming_the_term_is_sent_from_its_card(self):
+        remote = sb.search_url(self.CFG, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
+        browser = FakeBrowser(pages={remote: [("1", "Elixir Developer")]}, jobs={"1": None}, body={"data": {}})
+        jobs, _, _ = sb.scrape(browser, self.CFG, [])
+        self.assertEqual([j["external_id"] for j in jobs], ["seek-1"])
+
+    def test_card_listing_label_becomes_a_melbourne_date(self):
+        now = sb.datetime(2026, 12, 22, 9, 15, tzinfo=sb.MELBOURNE)
+        self.assertEqual(sb.listed_date("15h ago", now), "2026-12-21")
+        self.assertEqual(sb.listed_date("30m ago", now), "2026-12-22")
+        self.assertEqual(sb.listed_date("2d ago", now), "2026-12-20")
+        self.assertEqual(sb.listed_date("Featured", now), "")
+
     def test_a_niche_listing_without_details_is_skipped(self):
         remote = sb.search_url(self.CFG, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
         browser = FakeBrowser(pages={remote: [("1", "Backend Developer")]}, jobs={"1": None}, body={"data": {}})
