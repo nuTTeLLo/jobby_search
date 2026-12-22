@@ -92,6 +92,40 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(seen["HOME"], "/h")
 
 
+class OpenTest(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(sb.time, "sleep")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_navigates_in_place_and_waits_for_the_page(self):
+        url = "https://www.seek.com.au/data-engineer-jobs/in-Melbourne-VIC?daterange=2"
+        states = iter([
+            {"ready": "complete", "href": "https://au.seek.com/software-engineer-jobs/in-Melbourne-VIC?daterange=2"},
+            {"ready": "loading", "href": "https://au.seek.com/data-engineer-jobs/in-Melbourne-VIC?daterange=2"},
+            {"ready": "complete", "href": "https://au.seek.com/data-engineer-jobs/in-Melbourne-VIC?daterange=2"},
+        ])
+        browser = sb.Browser("k")
+        calls = []
+        browser.action = lambda *command: calls.append(command) or ""
+        browser.eval = lambda js: next(states)
+        browser.open(url)
+        self.assertEqual(calls, [("eval", "location.assign(%s)" % json.dumps(url))])
+        self.assertRaises(StopIteration, next, states)  # waited for the third
+
+    def test_same_page_wants_the_path_and_query_on_seek(self):
+        url = "https://www.seek.com.au/elixir-jobs/remote?daterange=2&page=2"
+        self.assertTrue(sb.same_page("https://au.seek.com/elixir-jobs/remote?page=2&daterange=2&x=1", url))
+        self.assertFalse(sb.same_page("https://au.seek.com/elixir-jobs/remote?daterange=2", url))
+        self.assertFalse(sb.same_page("https://example.com/elixir-jobs/remote?daterange=2&page=2", url))
+
+    def test_too_many_tabs_is_a_warning(self):
+        browser = sb.Browser("k")
+        with mock.patch.object(sb, "run_command", lambda args, timeout=None: json.dumps("au.seek.com")):
+            browser.prepare({"tabs": [{"id": i} for i in range(6)]}, "job-browser")
+        self.assertTrue(any("6 tabs" in w for w in browser.warnings))
+
+
 class ParsingTest(unittest.TestCase):
     def test_eval_output_is_decoded_twice(self):
         out = 'note\n' + json.dumps(json.dumps({"cards": [{"id": "1"}]})) + '\n'

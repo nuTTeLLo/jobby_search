@@ -41,7 +41,12 @@ DEFAULT_SEEK_WHERE = "Melbourne VIC"
 COMMAND_TIMEOUT = 60
 # Seek's page size is about 20; stop well before a broken filter pages forever.
 MAX_PAGES = 5
-PAGE_SETTLE_SECONDS = 6
+# After the document has loaded, for Seek's results to render.
+PAGE_SETTLE_SECONDS = 3
+PAGE_LOAD_TIMEOUT = 45
+# More tabs than this in the browser means something is opening them; say so.
+TAB_WARNING = 3
+LOAD_STATE_JS = "JSON.stringify({ready: document.readyState, href: location.href})"
 
 DETAILS_QUERY = (
     "query jobDetails($jobId: ID!) { jobDetails(id: $jobId) { job { "
@@ -184,6 +189,7 @@ def find_browser(label):
 class Browser:
     def __init__(self, key):
         self.key = key
+        self.warnings = []
 
     def prepare(self, entry, label):
         """Make sure the browser has a page to work in and answers.
@@ -191,8 +197,11 @@ class Browser:
         A page can close or crash between runs, leaving the browser with no tab, in
         which every action times out; a fresh one fixes that. A browser that still
         does not answer has to be restarted by hand in its Rex tab."""
+        tabs = entry.get("tabs") or []
+        if len(tabs) > TAB_WARNING:
+            self.warnings.append("the browser has %d tabs open; something keeps opening them" % len(tabs))
         try:
-            if not entry.get("tabs"):
+            if not tabs:
                 run_command(["terminal-browser", "new-tab", "--browser", self.key, SEEK_HOST + "/"])
                 time.sleep(PAGE_SETTLE_SECONDS)
             self.action("eval", "location.hostname")
@@ -204,7 +213,23 @@ class Browser:
         return run_command(["terminal-browser", "action", "--browser", self.key, "--", *command])
 
     def open(self, url):
-        self.action("open", url)
+        """Load url in the current tab, and wait until it has.
+
+        Not `action open`: in terminal-browser that opens a new tab every time, and a
+        run of searches left a dozen tabs, and their renderers, behind each day."""
+        self.action("eval", "location.assign(%s)" % json.dumps(url))
+        deadline = time.monotonic() + PAGE_LOAD_TIMEOUT
+        while True:
+            time.sleep(2)
+            try:
+                state = self.eval(LOAD_STATE_JS)
+            except BrowserError:
+                state = {}  # mid-navigation; ask again
+            if state.get("ready") == "complete" and same_page(state.get("href") or "", url):
+                break
+            if time.monotonic() > deadline:
+                raise BrowserError("%s did not load within %ds (at %s)"
+                                   % (url, PAGE_LOAD_TIMEOUT, state.get("href") or "no page"))
         time.sleep(PAGE_SETTLE_SECONDS)
 
     def eval(self, js):
@@ -215,6 +240,16 @@ class Browser:
             run_command(["terminal-browser", "action", "--browser", self.key, "done"], timeout=15)
         except BrowserError:
             pass
+
+
+def same_page(href, url):
+    """Whether the tab is at url: the same path and requested query values, on
+    any Seek host (www.seek.com.au redirects to au.seek.com)."""
+    have, want = urllib.parse.urlsplit(href), urllib.parse.urlsplit(url)
+    if have.hostname not in SEEK_HOSTS or have.path.rstrip("/") != want.path.rstrip("/"):
+        return False
+    have_query = urllib.parse.parse_qs(have.query)
+    return all(have_query.get(k) == v for k, v in urllib.parse.parse_qs(want.query).items())
 
 
 def parse_eval_output(out):
@@ -597,6 +632,7 @@ def main():
         entry = find_browser(label)
         browser = Browser(entry["key"])
         browser.prepare(entry, label)
+        warnings.extend(browser.warnings)
         jobs, counts, stopped = scrape(browser, cfg, warnings, verbose=args.verbose)
     except BrowserError as exc:
         return fail(str(exc))
