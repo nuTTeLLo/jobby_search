@@ -115,6 +115,9 @@ class ParsingTest(unittest.TestCase):
         self.assertIn("**things**", posting["description"])
         self.assertEqual(sb.to_posting("1", "t", {"isLinkOut": False})["apply_type"], bs.APPLY_EASY)
         self.assertEqual(sb.to_posting("1", "t", {})["job_title"], "t")
+        card = {"title": "t", "company": "Card Co", "location": "Melbourne VIC"}
+        fallback = sb.to_posting("1", card, {"advertiser": None, "location": None})
+        self.assertEqual((fallback["company_name"], fallback["location"]), ("Card Co", "Melbourne VIC"))
 
 
 class FakeBrowser:

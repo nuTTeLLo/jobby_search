@@ -73,12 +73,15 @@ cat > "$plist" <<PLIST
 </plist>
 PLIST
 
-launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$plist"
-# A dry run never posts, so prove the live path's settings, secret and account here.
+# A dry run never posts, so prove the live path's settings, secret and account
+# before the agent is switched; a failed check leaves no agent scheduled, rather
+# than one whose runs would fail.
 if ! "$HOME/.local/bin/jobsearch-seekscrape" --check; then
-    echo "The tracker check failed; the job is installed but live runs will fail until it passes." >&2
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    echo "The tracker check failed, so the job is not scheduled. Fix it, then run this again." >&2
     exit 1
 fi
+launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$plist"
 echo "Installed. Runs daily at 09:15. Try it now with: jobsearch-seekscrape --dry-run"
 echo "Logs: $logs/seek_scrape.{out,err}.log"

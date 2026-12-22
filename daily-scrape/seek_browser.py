@@ -352,7 +352,12 @@ def html_to_text(html):
     return markdownify(html).strip()
 
 
-def to_posting(job_id, card_title, job):
+def to_posting(job_id, card, job):
+    """An ingest row from jobDetails, falling back to the search card for whatever
+    jobDetails leaves out: the company is what ties a role to its other boards and
+    to past applications, so it must not go missing."""
+    card = card if isinstance(card, dict) else {"title": card}
+    card_title = card.get("title") or ""
     if job.get("isLinkOut") is None:
         apply_type = bs.APPLY_UNKNOWN
     else:
@@ -360,8 +365,8 @@ def to_posting(job_id, card_title, job):
     return {
         "external_id": bs.SITES["seek"]["external_prefix"] + job_id,
         "job_title": job.get("title") or card_title,
-        "company_name": (job.get("advertiser") or {}).get("name") or "",
-        "location": (job.get("location") or {}).get("label") or "",
+        "company_name": (job.get("advertiser") or {}).get("name") or card.get("company") or "",
+        "location": (job.get("location") or {}).get("label") or card.get("location") or "",
         "job_url": "%s/job/%s" % (SEEK_HOST, job_id),
         "apply_url": "",
         "source": "seek",
@@ -487,7 +492,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                     if bs.within_window(posting["posted_date"], cfg["hours_old"]):
                         jobs[job_id] = posting
                     continue
-                posting = to_posting(job_id, title, job)
+                posting = to_posting(job_id, card, job)
                 # Seek's own title can differ from the card's; it is what gets stored.
                 if not title_passes(search, posting["job_title"]):
                     continue

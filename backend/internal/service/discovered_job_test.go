@@ -112,7 +112,8 @@ func TestLatestApplications(t *testing.T) {
 }
 
 func TestRefreshFieldsKeepsWhatAScrapeCouldNotFind(t *testing.T) {
-	full := refreshFields(domain.DiscoveredJobInput{
+	prev := domain.DiscoveredJob{JobURL: "https://board/1"}
+	full := refreshFields(prev, domain.DiscoveredJobInput{
 		JobTitle: "Engineer", PostedDate: "2026-12-21", Description: "text",
 	}, domain.ApplyTypeExternal, false)
 	for _, column := range []string{"posted_date", "description", "apply_type"} {
@@ -121,7 +122,8 @@ func TestRefreshFieldsKeepsWhatAScrapeCouldNotFind(t *testing.T) {
 		}
 	}
 
-	partial := refreshFields(domain.DiscoveredJobInput{JobTitle: "Engineer"}, domain.ApplyTypeUnknown, false)
+	partial := refreshFields(prev, domain.DiscoveredJobInput{JobTitle: "Engineer", JobURL: "https://board/1"},
+		domain.ApplyTypeUnknown, false)
 	for _, column := range []string{"posted_date", "description", "apply_type"} {
 		if _, ok := partial[column]; ok {
 			t.Errorf("an empty or unknown %s should keep the stored value", column)
@@ -129,5 +131,14 @@ func TestRefreshFieldsKeepsWhatAScrapeCouldNotFind(t *testing.T) {
 	}
 	if partial["job_title"] != "Engineer" {
 		t.Errorf("the title should still update, got %v", partial["job_title"])
+	}
+}
+
+func TestRefreshFieldsResetsApplyTypeWhenTheURLsChange(t *testing.T) {
+	prev := domain.DiscoveredJob{JobURL: "https://board/1", ApplyURL: "https://employer/apply"}
+	moved := refreshFields(prev, domain.DiscoveredJobInput{JobURL: "https://board/1", ApplyURL: "https://elsewhere"},
+		domain.ApplyTypeUnknown, false)
+	if moved["apply_type"] != domain.ApplyTypeUnknown {
+		t.Errorf("a changed apply URL should store unknown, got %v", moved["apply_type"])
 	}
 }
