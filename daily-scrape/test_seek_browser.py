@@ -171,7 +171,8 @@ class FakeBrowser:
             body = self.body or {"data": {"jobDetails": {"job": self.jobs[job_id]}}}
             return {"status": 200, "host": self.host, "body": body}
         cards = self.pages.get(self.url, [])
-        return {"title": "t", "challenge": self.challenge, "url": "https://%s/x" % self.host,
+        here = (self.url or "https://www.seek.com.au/x").replace("www.seek.com.au", self.host)
+        return {"title": "t", "challenge": self.challenge, "url": here,
                 "cards": [{"id": i, "title": t} for i, t in cards]}
 
 
@@ -320,6 +321,9 @@ class ScrapeTest(unittest.TestCase):
         self.assertEqual(sb.listed_date("30m ago", now), "2026-12-22")
         self.assertEqual(sb.listed_date("2d ago", now), "2026-12-20")
         self.assertEqual(sb.listed_date("Featured", now), "")
+        # Across the end of daylight saving (03:00 AEDT -> 02:00 AEST, 5 Apr 2026).
+        after = sb.datetime(2026, 4, 5, 1, 30, tzinfo=sb.MELBOURNE).replace(hour=2, minute=30)
+        self.assertEqual(sb.listed_date("2h ago", after), "2026-04-05")
 
     def test_a_niche_listing_without_details_is_skipped(self):
         remote = sb.search_url(self.CFG, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
@@ -344,6 +348,14 @@ class ScrapeTest(unittest.TestCase):
         with mock.patch.object(bs, "within_window", lambda posted, hours: True):
             jobs, _, _ = sb.scrape(browser, self.CFG, [])
         self.assertEqual(jobs, [])
+
+    def test_a_tab_that_moved_to_another_search_stops_the_run(self):
+        local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        browser = FakeBrowser(pages={local: [("1", "Software Engineer")]}, jobs={})
+        real_eval = browser.eval
+        browser.eval = lambda js: dict(real_eval(js), url="https://au.seek.com/chef-jobs")
+        _, _, stopped = sb.scrape(browser, self.CFG, [])
+        self.assertIn("another run", stopped)
 
     def test_a_challenge_stops_the_run(self):
         browser = FakeBrowser(pages={}, jobs={}, challenge=True)

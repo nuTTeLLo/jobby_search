@@ -18,6 +18,7 @@ no results ends the run with a Telegram warning.
 """
 
 import argparse
+import fcntl
 import json
 import math
 import os
@@ -296,6 +297,9 @@ def read_search(browser, cfg, search, warnings):
         result = browser.eval(READ_PAGE_JS)
         if not on_seek(result.get("url") or ""):
             raise BrowserError("the browser is on %s, not Seek; not reading it" % (result.get("url") or "no page"))
+        if not same_page(result.get("url") or "", search_url(cfg, search, page)):
+            raise BrowserError("the tab moved to %s while reading %s; is another run using it?"
+                               % (result.get("url"), search_url(cfg, search, page)))
         if result.get("challenge"):
             raise BrowserError("Seek showed a Cloudflare challenge (%s); not answering it" % result.get("title"))
         new = [c for c in result.get("cards", []) if c.get("id") and c["id"] not in seen]
@@ -435,7 +439,9 @@ def listed_date(label, now=None):
         return ""
     amount, unit = int(match.group(1)), match.group(2).lower()
     delta = timedelta(minutes=amount) if unit == "m" else timedelta(hours=amount) if unit == "h" else timedelta(days=amount)
-    return ((now or datetime.now(MELBOURNE)) - delta).astimezone(MELBOURNE).date().isoformat()
+    # Subtract in UTC, so a daylight-saving change inside the gap can't shift it.
+    when = (now or datetime.now(MELBOURNE)).astimezone(timezone.utc) - delta
+    return when.astimezone(MELBOURNE).date().isoformat()
 
 
 def card_posting(card):
@@ -625,6 +631,15 @@ def main():
                     % ", ".join(missing))
     if args.check:
         return check_tracker(cfg)
+
+    # One run at a time: two would share, and fight over, the browser's tab.
+    lock_path = os.path.join(os.path.expanduser("~/.local/state"), "jobsearch-seekscrape.lock")
+    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+    lock = open(lock_path, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return fail("another Seek run is using the browser; not starting a second")
 
     browser = None
     try:

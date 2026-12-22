@@ -261,7 +261,7 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 		fit := newFitAssessment(in.Fit, now)
 
 		if prev, ok := existing[in.ExternalID]; ok {
-			fields := refreshFields(prev, in, applyType, appliedBefore)
+			fields := refreshFields(in, applyType, appliedBefore)
 			// An unscored re-scrape keeps the existing assessment.
 			if fit != nil {
 				fit.addColumns(fields)
@@ -308,13 +308,13 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 
 // refreshFields are the columns a re-scrape of an already stored posting updates.
 // DiscoveredAt is never among them, so a posting stays under the day it was first
-// seen, and neither is dismissed, so a dismissed row is never resurrected. What a
-// scrape could not find keeps what is stored: an empty description or posted date,
-// and an unknown apply type (a scraper that couldn't read a posting's details still
-// sends what it has, and should not erase what an earlier run learnt). A stored apply
-// type is kept only while the posting's URLs are unchanged: new ones mean how to
-// apply may have changed too, so unknown is then the honest value.
-func refreshFields(prev domain.DiscoveredJob, in domain.DiscoveredJobInput, applyType string, appliedBefore bool) map[string]interface{} {
+// seen, and neither is dismissed, so a dismissed row is never resurrected. An empty
+// description or posted date keeps what is stored (a scraper that couldn't read a
+// posting's details still sends what it has, and should not erase what an earlier
+// run learnt). The apply type is always replaced, unknown included: nothing in a
+// refresh shows that how to apply is unchanged, so a stale Easy Apply is worse than
+// an honest unknown until the next full read.
+func refreshFields(in domain.DiscoveredJobInput, applyType string, appliedBefore bool) map[string]interface{} {
 	fields := map[string]interface{}{
 		"job_title":      in.JobTitle,
 		"company_name":   in.CompanyName,
@@ -322,6 +322,7 @@ func refreshFields(prev domain.DiscoveredJob, in domain.DiscoveredJobInput, appl
 		"job_url":        in.JobURL,
 		"apply_url":      in.ApplyURL,
 		"source":         in.Source,
+		"apply_type":     applyType,
 		"applied_before": appliedBefore,
 	}
 	if in.Description != "" {
@@ -329,9 +330,6 @@ func refreshFields(prev domain.DiscoveredJob, in domain.DiscoveredJobInput, appl
 	}
 	if in.PostedDate != "" {
 		fields["posted_date"] = in.PostedDate
-	}
-	if applyType != domain.ApplyTypeUnknown || in.JobURL != prev.JobURL || in.ApplyURL != prev.ApplyURL {
-		fields["apply_type"] = applyType
 	}
 	return fields
 }
