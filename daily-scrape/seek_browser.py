@@ -27,6 +27,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -148,7 +149,10 @@ def block_ttys(session_id, block_ids, rex="rex"):
         pid = (info.get("child") or {}).get("pid")
         if not pid:
             continue
-        tty = run_command(["ps", "-o", "tty=", "-p", str(pid)]).strip()
+        try:
+            tty = run_command(["ps", "-o", "tty=", "-p", str(pid)]).strip()
+        except BrowserError:
+            continue  # the process has exited since Rex listed it
         if tty and tty not in ("?", "??"):
             ttys.add(tty if tty.startswith("/dev/") else "/dev/" + tty)
     return ttys
@@ -501,6 +505,24 @@ def scrape(browser, cfg, warnings, verbose=False):
     return ordered, counts, stopped
 
 
+def check_tracker(cfg):
+    """An authenticated GET of /api/auth/me: proves the URL, the signing secret and
+    the account before the first live run depends on them."""
+    req = urllib.request.Request(cfg["tracker_url"].rstrip("/") + "/api/auth/me",
+                                 headers={"Authorization": "Bearer %s" % bs.tracker_token(cfg)})
+    try:
+        with bs._TRACKER_OPENER.open(req, timeout=30) as resp:
+            me = (json.load(resp) or {}).get("data") or {}
+    except Exception as exc:  # noqa: BLE001 - reported, not raised
+        print("FATAL: tracker check failed: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
+        return 1
+    if me.get("id") != cfg["tracker_user_id"]:
+        print("FATAL: the tracker answered for a different account (%s)" % me.get("id"), file=sys.stderr)
+        return 1
+    print("Tracker check: signed in as %s." % me.get("email"))
+    return 0
+
+
 def format_digest(jobs, counts, warnings, run_time):
     lines = ["Seek browser scrape - %s" % run_time.strftime("%Y-%m-%d %H:%M %Z"), ""]
     lines += ["  %-28s %d" % (label, n) for label, n in counts.items()]
@@ -527,6 +549,8 @@ def main():
     ap.add_argument("--config", default=os.path.join(bs.SCRIPT_DIR, "config.json"))
     ap.add_argument("--dry-run", action="store_true", help="scrape and print, but post and send nothing")
     ap.add_argument("--verbose", action="store_true", help="per-search counts on stderr")
+    ap.add_argument("--check", action="store_true",
+                    help="check the settings and an authenticated call to the tracker, then exit")
     args = ap.parse_args()
 
     try:
@@ -553,9 +577,14 @@ def main():
     elif os.environ.get("TRACKER_URL") and urllib.parse.urlsplit(cfg["tracker_url"]).scheme != "https":
         # The Mac reaches the tracker over the network, so the session goes over TLS.
         missing.insert(0, "an https TRACKER_URL")
-    if missing and not args.dry_run:
+    if missing and (not args.dry_run or args.check):
+        if args.check:
+            print("FATAL: missing tracker settings: %s" % ", ".join(missing), file=sys.stderr)
+            return 1
         return fail("missing tracker settings: %s (see ~/Library/Logs/JobSearch/seek_scrape.err.log)"
                     % ", ".join(missing))
+    if args.check:
+        return check_tracker(cfg)
 
     browser = None
     try:

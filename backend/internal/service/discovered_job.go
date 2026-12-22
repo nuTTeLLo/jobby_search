@@ -261,26 +261,10 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 		fit := newFitAssessment(in.Fit, now)
 
 		if prev, ok := existing[in.ExternalID]; ok {
-			// Keep the original DiscoveredAt so a posting stays under the day it was
-			// first seen, and never resurrect a dismissed row.
-			fields := map[string]interface{}{
-				"job_title":      in.JobTitle,
-				"company_name":   in.CompanyName,
-				"location":       in.Location,
-				"job_url":        in.JobURL,
-				"apply_url":      in.ApplyURL,
-				"source":         in.Source,
-				"posted_date":    in.PostedDate,
-				"apply_type":     applyType,
-				"applied_before": appliedBefore,
-			}
-			// An unscored re-scrape keeps the existing assessment, and a missing
-			// description keeps the stored one.
+			fields := refreshFields(in, applyType, appliedBefore)
+			// An unscored re-scrape keeps the existing assessment.
 			if fit != nil {
 				fit.addColumns(fields)
-			}
-			if in.Description != "" {
-				fields["description"] = in.Description
 			}
 			if err := s.repo.UpdateFields(prev.ID, fields); err != nil {
 				return nil, err
@@ -320,4 +304,32 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 	result.Pruned = pruned
 
 	return result, nil
+}
+
+// refreshFields are the columns a re-scrape of an already stored posting updates.
+// DiscoveredAt is never among them, so a posting stays under the day it was first
+// seen, and neither is dismissed, so a dismissed row is never resurrected. What a
+// scrape could not find keeps what is stored: an empty description or posted date,
+// and an unknown apply type (a scraper that couldn't read a posting's details still
+// sends what it has, and should not erase what an earlier run learnt).
+func refreshFields(in domain.DiscoveredJobInput, applyType string, appliedBefore bool) map[string]interface{} {
+	fields := map[string]interface{}{
+		"job_title":      in.JobTitle,
+		"company_name":   in.CompanyName,
+		"location":       in.Location,
+		"job_url":        in.JobURL,
+		"apply_url":      in.ApplyURL,
+		"source":         in.Source,
+		"applied_before": appliedBefore,
+	}
+	if in.Description != "" {
+		fields["description"] = in.Description
+	}
+	if in.PostedDate != "" {
+		fields["posted_date"] = in.PostedDate
+	}
+	if applyType != domain.ApplyTypeUnknown {
+		fields["apply_type"] = applyType
+	}
+	return fields
 }

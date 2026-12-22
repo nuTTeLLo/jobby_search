@@ -54,11 +54,11 @@ scrape() {
 
 # launchd has no retry of its own (the CronJob it replaces does), so a failed run
 # gets one more go a little later; every POST is an upsert, so a repeat is safe.
-# Not for a dry run, which someone is watching.
+# Not for a dry run or a --check, which someone is watching.
 RETRY_AFTER_SECONDS="${SEEK_RETRY_AFTER_SECONDS:-900}"
 scrape "" "$@"
 status=$?
-case " $* " in *" --dry-run "*) exit "$status" ;; esac
+case " $* " in *" --dry-run "* | *" --check "*) exit "$status" ;; esac
 if [ "$status" -ne 0 ]; then
     echo "seekscrape: exit $status; trying once more in $((RETRY_AFTER_SECONDS / 60))m" >&2
     sleep "$RETRY_AFTER_SECONDS"

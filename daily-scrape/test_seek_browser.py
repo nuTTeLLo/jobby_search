@@ -1,5 +1,6 @@
 """Run with the repo's venv: ../.venv/bin/python -m unittest test_seek_browser"""
 
+import io
 import json
 import unittest
 from unittest import mock
@@ -256,6 +257,25 @@ class ScrapeTest(unittest.TestCase):
                                         headers={"Authorization": "Bearer t"})
         with self.assertRaises(bs.urllib.error.HTTPError):
             handler.redirect_request(req, None, 302, "Found", {}, "http://elsewhere/")
+
+    def test_block_ttys_skips_a_process_that_has_exited(self):
+        def run(args, timeout=None):
+            if args[0] == "ps":
+                raise sb.BrowserError("ps failed")
+            return json.dumps({"child": {"pid": 42}})
+
+        with mock.patch.object(sb, "run_command", run):
+            self.assertEqual(sb.block_ttys("s", ["b1"]), set())
+
+    def test_check_proves_the_account(self):
+        cfg = {"tracker_url": "https://tracker", "tracker_user_id": "u1", "tracker_email": "e", "jwt_secret": "s" * 32}
+        reply = mock.MagicMock()
+        reply.__enter__.return_value = io.BytesIO(b'{"data": {"id": "u1", "email": "e"}}')
+        with mock.patch.object(bs._TRACKER_OPENER, "open", return_value=reply):
+            self.assertEqual(sb.check_tracker(cfg), 0)
+        reply.__enter__.return_value = io.BytesIO(b'{"data": {"id": "someone-else"}}')
+        with mock.patch.object(bs._TRACKER_OPENER, "open", return_value=reply):
+            self.assertEqual(sb.check_tracker(cfg), 1)
 
     def test_card_listing_label_becomes_a_melbourne_date(self):
         now = sb.datetime(2026, 12, 22, 9, 15, tzinfo=sb.MELBOURNE)

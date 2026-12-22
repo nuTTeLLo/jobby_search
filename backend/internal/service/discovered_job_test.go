@@ -110,3 +110,24 @@ func TestLatestApplications(t *testing.T) {
 		t.Errorf("globex = %+v, want the live application from day 10", got)
 	}
 }
+
+func TestRefreshFieldsKeepsWhatAScrapeCouldNotFind(t *testing.T) {
+	full := refreshFields(domain.DiscoveredJobInput{
+		JobTitle: "Engineer", PostedDate: "2026-12-21", Description: "text",
+	}, domain.ApplyTypeExternal, false)
+	for _, column := range []string{"posted_date", "description", "apply_type"} {
+		if _, ok := full[column]; !ok {
+			t.Errorf("a full re-scrape should update %s", column)
+		}
+	}
+
+	partial := refreshFields(domain.DiscoveredJobInput{JobTitle: "Engineer"}, domain.ApplyTypeUnknown, false)
+	for _, column := range []string{"posted_date", "description", "apply_type"} {
+		if _, ok := partial[column]; ok {
+			t.Errorf("an empty or unknown %s should keep the stored value", column)
+		}
+	}
+	if partial["job_title"] != "Engineer" {
+		t.Errorf("the title should still update, got %v", partial["job_title"])
+	}
+}
