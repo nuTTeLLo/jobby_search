@@ -78,6 +78,7 @@ PLIST
 # than one whose runs would fail.
 if ! "$HOME/.local/bin/jobsearch-seekscrape" --check; then
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    rm -f "$plist"  # or launchd would load it again at the next login
     echo "The tracker check failed, so the job is not scheduled. Fix it, then run this again." >&2
     exit 1
 fi

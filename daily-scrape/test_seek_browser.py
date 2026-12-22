@@ -152,6 +152,11 @@ class ParsingTest(unittest.TestCase):
         card = {"title": "t", "company": "Card Co", "location": "Melbourne VIC"}
         fallback = sb.to_posting("1", card, {"advertiser": None, "location": None})
         self.assertEqual((fallback["company_name"], fallback["location"]), ("Card Co", "Melbourne VIC"))
+        with mock.patch.object(sb, "listed_date", lambda label: "2026-12-20" if label == "1d ago" else ""):
+            dated = sb.to_posting("1", dict(card, listed="1d ago"), {"listedAt": None})
+            self.assertEqual(dated["posted_date"], "2026-12-20")
+            both = sb.to_posting("1", dict(card, listed="1d ago"), {"listedAt": {"dateTimeUtc": "2026-12-21T00:00:00Z"}})
+            self.assertEqual(both["posted_date"], "2026-12-21")
 
 
 class FakeBrowser:

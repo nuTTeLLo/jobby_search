@@ -409,7 +409,8 @@ def to_posting(job_id, card, job):
         "job_url": "%s/job/%s" % (SEEK_HOST, job_id),
         "apply_url": "",
         "source": "seek",
-        "posted_date": posted_date((job.get("listedAt") or {}).get("dateTimeUtc")),
+        "posted_date": (posted_date((job.get("listedAt") or {}).get("dateTimeUtc"))
+                        or listed_date(card.get("listed"))),
         "apply_type": apply_type,
         "description": html_to_text(job.get("content")),
     }
