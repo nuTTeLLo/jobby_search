@@ -49,7 +49,9 @@ scrape() {
     load_settings
     echo "=== seek scrape $(date '+%Y-%m-%d %H:%M %Z')${1:+ ($1)}"
     shift
-    "$app/venv/bin/python" "$app/seek_browser.py" --config "$app/config.json" "$@"
+    # SEEK_CODE lets install.sh check new code from its staging folder first.
+    code="${SEEK_CODE:-$app}"
+    "$app/venv/bin/python" "$code/seek_browser.py" --config "$code/config.json" "$@"
 }
 
 # launchd has no retry of its own (the CronJob it replaces does), so a failed run

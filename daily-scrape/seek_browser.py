@@ -82,12 +82,17 @@ READ_PAGE_JS = """(() => JSON.stringify({
 # Runs in a Seek page: the same GraphQL call Seek's own job page makes.
 DETAILS_JS = """(async () => {
   if (!%s.includes(location.hostname)) return JSON.stringify({host: location.hostname});
-  const r = await fetch('/graphql', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json', 'seek-request-brand': 'seek',
-              'seek-request-country': 'AU'},
-    body: JSON.stringify({operationName: 'jobDetails', variables: {jobId: %s}, query: %s}),
-  });
+  let r;
+  try {
+    r = await fetch('/graphql', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'seek-request-brand': 'seek',
+                'seek-request-country': 'AU'},
+      body: JSON.stringify({operationName: 'jobDetails', variables: {jobId: %s}, query: %s}),
+    });
+  } catch (e) {  // a network error is this posting's failure, not the browser's
+    return JSON.stringify({status: 0, host: location.hostname, error: String(e)});
+  }
   let body = null;
   try { body = await r.json(); } catch (e) {}
   return JSON.stringify({status: r.status, host: location.hostname, body});
@@ -364,8 +369,12 @@ def read_search(browser, cfg, search, warnings):
     stopping at the first page with nothing new. A challenge raises BrowserError."""
     seen, cards = set(), []
     for page in range(1, MAX_PAGES + 1):
-        browser.open(search_url(cfg, search, page))
-        result = browser.eval(READ_PAGE_JS)
+        try:
+            browser.open(search_url(cfg, search, page))
+            result = browser.eval(READ_PAGE_JS)
+        except BrowserError as exc:
+            exc.cards = list(cards)  # what earlier pages gave, for the caller to keep
+            raise
         if not on_seek(result.get("url") or ""):
             raise BrowserError("the browser is on %s, not Seek; not reading it" % (result.get("url") or "no page"))
         if not same_page(result.get("url") or "", search_url(cfg, search, page)):
@@ -374,8 +383,8 @@ def read_search(browser, cfg, search, warnings):
         if result.get("challenge"):
             raise BrowserError("Seek showed a Cloudflare challenge (%s); not answering it" % result.get("title"))
         status = result.get("status") or 0
-        if status and not 200 <= status < 300:
-            raise SearchFailed("page %d answered HTTP %s" % (page, status), cards)
+        if not 200 <= status < 300:  # 0: no status to confirm the page with
+            raise SearchFailed("page %d answered HTTP %s" % (page, status or "(none)"), cards)
         if page == 1 and not result.get("cards") and not result.get("zeroResults"):
             raise SearchFailed("no job cards and no no-results notice; Seek may be throttling or "
                                "its page has changed")
@@ -383,7 +392,7 @@ def read_search(browser, cfg, search, warnings):
         seen.update(c["id"] for c in new)
         cards += [{"id": c["id"], "title": c.get("title") or "", "company": c.get("company") or "",
                    "location": c.get("location") or "", "listed": c.get("listed") or ""} for c in new]
-        if len(new) < 15:  # a short page is the last one
+        if len(result.get("cards", [])) < 15:  # a short page (as shown, repeats included) is the last
             break
         time.sleep(random.uniform(3.0, 6.0))
     else:
@@ -562,9 +571,11 @@ def scrape(browser, cfg, warnings, verbose=False):
     counts, jobs, details = {}, {}, {}
     failures_in_a_row = 0
     stopped = None
+    current_search = None
     details_paused = False
     try:
         for search in bs.planned_searches(cfg, "seek"):
+            current_search = search
             try:
                 cards = read_search(browser, cfg, search, warnings)
             except SearchFailed as exc:
@@ -638,8 +649,10 @@ def scrape(browser, cfg, warnings, verbose=False):
                     # no date): a blank one would pass within_window unchecked.
                     if bs.within_window(listed_date(card.get("listed")), cfg["hours_old"]):
                         jobs[job_id] = posting
-                        warnings.append("seek %s (%s): details unavailable (%s); sent from its card only"
-                                        % (job_id, title, job))
+                        sent = "seek %s (%s): details unavailable (%s); sent from its card only" % (job_id, title, job)
+                        warnings.append(sent)
+                        # The run counts as failed, so the wrapper's retry may get its details.
+                        stopped = sent if not stopped else "%s; %s" % (stopped, sent)
                     continue
                 posting = to_posting(job_id, card, job)
                 # Seek's own title can differ from the card's; it is what gets stored.
@@ -656,6 +669,14 @@ def scrape(browser, cfg, warnings, verbose=False):
             time.sleep(random.uniform(3.0, 6.0))
     except BrowserError as exc:
         stopped = str(exc) if not stopped else "%s; then %s" % (stopped, exc)
+        # The browser is done for, but a failed later page leaves that search's
+        # earlier cards: the local ones go in from their cards, as card-only ones do.
+        if current_search is not None:
+            for card in getattr(exc, "cards", []):
+                if (card["id"] not in jobs and current_search.scope == bs.SCOPE_LOCAL
+                        and card["title"] and title_passes(current_search, card["title"])
+                        and bs.within_window(listed_date(card.get("listed")), cfg["hours_old"])):
+                    jobs[card["id"]] = card_posting(card)
     ordered = sorted(jobs.values(), key=lambda j: (j["company_name"].lower(), j["job_title"].lower()))
     return ordered, counts, stopped
 

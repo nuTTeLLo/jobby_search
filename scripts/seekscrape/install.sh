@@ -44,9 +44,24 @@ if [ ! -x "$app/venv/bin/python" ]; then
 fi
 "$app/venv/bin/python" -m pip install -q --upgrade "pyjwt==2.*" "markdownify==0.13.*"
 
+# The new code is staged and checked before anything installed changes: a failed
+# check leaves the installed job, and its schedule, exactly as they were.
+next="$app/next"
+rm -rf "$next"
+mkdir -p "$next"
 for file in seek_browser.py board_scrape.py config.json; do
-    install -m 644 "$repo/daily-scrape/$file" "$app/$file"
+    install -m 644 "$repo/daily-scrape/$file" "$next/$file"
 done
+# A dry run never posts, so prove the live path's settings, secret and account.
+if ! SEEK_CODE="$next" bash "$repo/scripts/seekscrape/run.sh" --check; then
+    rm -rf "$next"
+    echo "The tracker check failed; the installed job is unchanged. Fix it, then run this again." >&2
+    exit 1
+fi
+for file in seek_browser.py board_scrape.py config.json; do
+    mv -f "$next/$file" "$app/$file"
+done
+rm -rf "$next"  # also its __pycache__ from the check
 install -m 755 "$repo/scripts/seekscrape/run.sh" "$HOME/.local/bin/jobsearch-seekscrape"
 
 cat > "$plist" <<PLIST
@@ -79,15 +94,6 @@ cat > "$plist" <<PLIST
 </plist>
 PLIST
 
-# A dry run never posts, so prove the live path's settings, secret and account
-# before the agent is switched; a failed check leaves no agent scheduled, rather
-# than one whose runs would fail.
-if ! "$HOME/.local/bin/jobsearch-seekscrape" --check; then
-    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-    rm -f "$plist"  # or launchd would load it again at the next login
-    echo "The tracker check failed, so the job is not scheduled. Fix it, then run this again." >&2
-    exit 1
-fi
 launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$plist"
 echo "Installed. Runs daily at 09:15. Try it now with: jobsearch-seekscrape --dry-run"

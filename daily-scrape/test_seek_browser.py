@@ -352,7 +352,7 @@ class ScrapeTest(unittest.TestCase):
         browser = FakeBrowser(pages={local: [("1", "Software Engineer")]}, jobs={"1": None}, body={"data": {}})
         warnings = []
         jobs, _, stopped = sb.scrape(browser, self.CFG, warnings)
-        self.assertIsNone(stopped)
+        self.assertIn("card only", stopped)  # counts as failed, so the retry may get its details
         self.assertEqual(len(jobs), 1)
         self.assertEqual((jobs[0]["apply_type"], jobs[0]["description"]), (bs.APPLY_UNKNOWN, ""))
         self.assertTrue(any("card only" in w for w in warnings))
@@ -521,6 +521,45 @@ class ScrapeTest(unittest.TestCase):
         browser = FakeBrowser(pages={remote: [("1", "Backend Developer")]}, jobs={"1": None}, body={"data": {}})
         _, _, stopped = sb.scrape(browser, self.CFG, [])
         self.assertIn("skipped", stopped)
+
+    def test_no_navigation_status_fails_the_search(self):
+        local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        browser = FakeBrowser(pages={local: [("1", "Software Engineer")]}, jobs={})
+        browser.status = 0
+        with self.assertRaisesRegex(sb.SearchFailed, "none"):
+            sb.read_search(browser, self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL), [])
+
+    def test_a_full_page_of_repeats_does_not_end_the_search(self):
+        search = bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL)
+        p1, p2, p3 = (sb.search_url(self.CFG, search, page=n) for n in (1, 2, 3))
+        first = [(str(i), "Software Engineer") for i in range(20)]
+        browser = FakeBrowser(pages={p1: first, p2: first[:10] + [(str(i), "Software Engineer") for i in range(20, 30)],
+                                     p3: [("99", "Software Engineer")]}, jobs={})
+        cards = sb.read_search(browser, self.CFG, search, [])
+        self.assertEqual(len(cards), 31)  # page 2 (10 new of 20) didn't stop it; page 3 did
+
+    def test_a_network_error_in_the_details_request_is_unavailable_not_a_crash(self):
+        browser = mock.Mock(eval=lambda js: {"status": 0, "host": "au.seek.com", "error": "TypeError: Failed to fetch"})
+        with self.assertRaises(sb.DetailsUnavailable):
+            sb.fetch_job(browser, "1")
+        self.assertIn("catch (e)", sb.DETAILS_JS)
+
+    def test_a_browser_failure_on_a_later_page_keeps_the_earlier_local_cards(self):
+        search = bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL)
+        p1, p2 = sb.search_url(self.CFG, search), sb.search_url(self.CFG, search, page=2)
+        browser = FakeBrowser(pages={p1: [(str(i), "Software Engineer", "5h ago") for i in range(20)]},
+                              jobs={str(i): self.job("Software Engineer") for i in range(20)})
+        real_open = browser.open
+
+        def open_(url):
+            if url == p2:
+                raise sb.BrowserError("did not load")
+            real_open(url)
+
+        browser.open = open_
+        jobs, _, stopped = sb.scrape(browser, self.CFG, [])
+        self.assertIn("did not load", stopped)
+        self.assertEqual(len(jobs), 20)
 
     def test_an_error_status_fails_the_search(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
