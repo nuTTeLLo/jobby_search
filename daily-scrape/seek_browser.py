@@ -212,10 +212,20 @@ def find_browser(session_id, label):
 
 
 def is_idle(session_id, blocks):
-    """Whether every pane of a tab is just a shell, or has nothing running."""
+    """Whether every pane of a tab is idle: nothing running, or a bare shell sitting
+    at its prompt, directly under login. A shell running something (`bash x.sh`, or
+    any command started from the shell) is busy."""
     for block_id in blocks:
-        foreground = block_process(session_id, block_id).get("foreground") or {}
-        if foreground.get("name") and foreground["name"] not in IDLE_PROCESSES:
+        info = block_process(session_id, block_id)
+        foreground = info.get("foreground")
+        if not foreground:
+            continue  # nothing running in the pane
+        if foreground.get("name") not in IDLE_PROCESSES:
+            return False
+        if any(a.get("name") not in ("login",) for a in info.get("ancestors") or []):
+            return False  # a shell started from another shell, e.g. by a script
+        argv0 = os.path.basename(foreground.get("argv0") or foreground.get("name") or "")
+        if argv0.lstrip("-") not in {p.lstrip("-") for p in IDLE_PROCESSES}:
             return False
     return True
 
@@ -390,8 +400,10 @@ def read_search(browser, cfg, search, warnings):
                                "its page has changed")
         new = [c for c in result.get("cards", []) if c.get("id") and c["id"] not in seen]
         seen.update(c["id"] for c in new)
+        seen_at = datetime.now(MELBOURNE)  # card ages ("15h ago") are relative to this
         cards += [{"id": c["id"], "title": c.get("title") or "", "company": c.get("company") or "",
-                   "location": c.get("location") or "", "listed": c.get("listed") or ""} for c in new]
+                   "location": c.get("location") or "", "listed": c.get("listed") or "",
+                   "seen_at": seen_at} for c in new]
         if len(result.get("cards", [])) < 15:  # a short page (as shown, repeats included) is the last
             break
         time.sleep(random.uniform(3.0, 6.0))
@@ -602,10 +614,10 @@ def scrape(browser, cfg, warnings, verbose=False):
                     continue
                 needs_description = search.scope != bs.SCOPE_LOCAL and not bs.names_term(search.term, title)
                 if job_id not in details and details_paused and needs_description:
-                    # Paused, but this one can't go in from its card: ask once (no
+                    # Paused, but this one can't go in from its card: ask (with the usual
                     # retry), and a reply means details are back, so the pause ends.
                     try:
-                        details[job_id] = fetch_job(browser, job_id)
+                        details[job_id] = fetch_job_with_retry(browser, job_id)
                         details_paused, failures_in_a_row = False, 0
                     except DetailsUnavailable as exc:
                         details[job_id] = exc
@@ -647,7 +659,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                     posting = card_posting(card)
                     # Recency from the card's own "15h ago" (the posting itself carries
                     # no date): a blank one would pass within_window unchecked.
-                    if bs.within_window(listed_date(card.get("listed")), cfg["hours_old"]):
+                    if bs.within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"]):
                         jobs[job_id] = posting
                         sent = "seek %s (%s): details unavailable (%s); sent from its card only" % (job_id, title, job)
                         warnings.append(sent)
@@ -658,7 +670,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                 # Seek's own title can differ from the card's; it is what gets stored.
                 if not title_passes(search, posting["job_title"]):
                     continue
-                if not bs.within_window(posting["posted_date"] or listed_date(card.get("listed")),
+                if not bs.within_window(posting["posted_date"] or listed_date(card.get("listed"), card.get("seen_at")),
                                         cfg["hours_old"]):
                     continue
                 if search.scope != bs.SCOPE_LOCAL and not bs.matches_niche(
@@ -675,7 +687,7 @@ def scrape(browser, cfg, warnings, verbose=False):
             for card in getattr(exc, "cards", []):
                 if (card["id"] not in jobs and current_search.scope == bs.SCOPE_LOCAL
                         and card["title"] and title_passes(current_search, card["title"])
-                        and bs.within_window(listed_date(card.get("listed")), cfg["hours_old"])):
+                        and bs.within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"])):
                     jobs[card["id"]] = card_posting(card)
     ordered = sorted(jobs.values(), key=lambda j: (j["company_name"].lower(), j["job_title"].lower()))
     return ordered, counts, stopped

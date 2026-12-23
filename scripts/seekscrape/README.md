@@ -41,8 +41,11 @@ may not allow automated access; it is kept to a handful of page loads a day.
    (`scripts/fitsweep/install.sh` creates it). This uses the same tracker account.
 2. Rex must be running. The job opens its own browser, in `jobby-search` / `job-browser`.
 3. Run `scripts/seekscrape/install.sh`.
-   It ends with `jobsearch-seekscrape --check`, an authenticated call to the tracker
-   that proves the URL, secret and account a live run needs.
+   Each install is a release of its own under `~/.local/share/jobsearch-seekscrape/releases`,
+   checked there with `jobsearch-seekscrape --check` (an authenticated call to the
+   tracker that proves the URL, secret and account a live run needs), then switched
+   to through the `current` symlink. A failed check changes nothing installed. The
+   last two releases are kept.
 4. Try it: `jobsearch-seekscrape --dry-run --verbose` searches and prints what it
    would post, without posting or sending anything. Runs take turns with the
    browser: a dry run started during another run stops at once, and a live run

@@ -152,6 +152,22 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(seen["HOME"], "/h")
 
 
+class IdleTest(unittest.TestCase):
+    def idle(self, info):
+        with mock.patch.object(sb, "block_process", lambda session, block: info):
+            return sb.is_idle("s", ["b"])
+
+    def test_a_shell_at_its_prompt_or_an_empty_pane_is_idle(self):
+        self.assertTrue(self.idle({"foreground": {"name": "fish", "argv0": "-fish"}, "ancestors": [{"name": "login"}]}))
+        self.assertTrue(self.idle({"foreground": None}))
+
+    def test_a_script_or_a_program_is_busy(self):
+        self.assertFalse(self.idle({"foreground": {"name": "bash", "argv0": "bash"},
+                                    "ancestors": [{"name": "fish"}, {"name": "login"}]}))
+        self.assertFalse(self.idle({"foreground": {"name": "vim", "argv0": "vim"}, "ancestors": [{"name": "fish"}]}))
+        self.assertFalse(self.idle({"foreground": {"argv0": "?"}, "ancestors": [{"name": "login"}]}))
+
+
 class OpenTest(unittest.TestCase):
     def setUp(self):
         patcher = mock.patch.object(sb.time, "sleep")
@@ -377,6 +393,24 @@ class ScrapeTest(unittest.TestCase):
             jobs, _, _ = sb.scrape(browser, self.CFG, [])
         self.assertEqual([j["external_id"] for j in jobs], ["seek-2"])  # the 3-day-old one is out
         self.assertEqual(jobs[0]["posted_date"], "")  # still sent without a date
+
+    def test_card_ages_count_from_when_the_card_was_read(self):
+        read = sb.datetime(2026, 12, 22, 23, 59, tzinfo=sb.MELBOURNE)
+        later = sb.datetime(2026, 12, 23, 0, 2, tzinfo=sb.MELBOURNE)
+        self.assertEqual(sb.listed_date("1d ago", read), "2026-12-21")
+        self.assertEqual(sb.listed_date("1d ago", later), "2026-12-22")  # what processing time would say
+        browser = FakeBrowser(pages={}, jobs={})
+        browser.url = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        browser.pages[browser.url] = [("1", "Software Engineer", "1d ago")]
+
+        class Fixed(sb.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return read.astimezone(tz)
+
+        with mock.patch.object(sb, "datetime", Fixed):
+            cards = sb.read_search(browser, self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL), [])
+        self.assertEqual(cards[0]["seen_at"], read)
 
     def test_a_rejected_card_only_listing_is_not_reported_as_sent(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))

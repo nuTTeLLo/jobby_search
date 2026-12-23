@@ -49,8 +49,9 @@ scrape() {
     load_settings
     echo "=== seek scrape $(date '+%Y-%m-%d %H:%M %Z')${1:+ ($1)}"
     shift
-    # SEEK_CODE lets install.sh check new code from its staging folder first.
-    code="${SEEK_CODE:-$app}"
+    # The installed release, resolved once so the whole run uses one; SEEK_CODE lets
+    # install.sh check a release before switching to it.
+    code="${SEEK_CODE:-$(readlink "$app/current" || echo "$app")}"
     "$app/venv/bin/python" "$code/seek_browser.py" --config "$code/config.json" "$@"
 }
 

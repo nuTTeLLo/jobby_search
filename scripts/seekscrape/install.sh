@@ -37,34 +37,48 @@ for tool in terminal-browser rex fnox; do
 done
 
 python="$(command -v python3)"
-mkdir -p "$app" "$logs" "$HOME/.local/bin" "$(dirname "$plist")"
+mkdir -p "$app/releases" "$logs" "$HOME/.local/bin" "$(dirname "$plist")"
+
+# One install at a time (mkdir is atomic); a stale lock from a killed install is
+# for the user to remove.
+lock="$app/.install-lock"
+mkdir "$lock" 2>/dev/null || { echo "Another install is running (or $lock is stale)." >&2; exit 1; }
+trap 'rmdir "$lock" 2>/dev/null' EXIT
+
+# Dependencies are only added, never upgraded, so an install can't change what the
+# installed release runs on.
 if [ ! -x "$app/venv/bin/python" ]; then
     echo "Creating the venv with $python..."
     "$python" -m venv "$app/venv"
 fi
-"$app/venv/bin/python" -m pip install -q --upgrade "pyjwt==2.*" "markdownify==0.13.*"
+if ! "$app/venv/bin/python" -c 'import jwt, markdownify' 2>/dev/null; then
+    "$app/venv/bin/python" -m pip install -q "pyjwt==2.*" "markdownify==0.13.*"
+fi
 
-# The new code is staged and checked before anything installed changes: a failed
-# check leaves the installed job, and its schedule, exactly as they were.
-next="$app/next"
-rm -rf "$next"
-mkdir -p "$next"
+# Each install is a release of its own, checked where it sits, then switched to
+# in one step (the `current` symlink). A failed check leaves the installed job, its
+# wrapper and its schedule exactly as they were; a run always uses one release.
+release="$app/releases/$(date +%Y%m%d-%H%M%S)-$$"
+mkdir -p "$release"
 for file in seek_browser.py board_scrape.py config.json; do
-    install -m 644 "$repo/daily-scrape/$file" "$next/$file"
+    install -m 644 "$repo/daily-scrape/$file" "$release/$file"
 done
 # A dry run never posts, so prove the live path's settings, secret and account.
-if ! SEEK_CODE="$next" bash "$repo/scripts/seekscrape/run.sh" --check; then
-    rm -rf "$next"
+if ! SEEK_CODE="$release" bash "$repo/scripts/seekscrape/run.sh" --check; then
+    rm -rf "$release"
     echo "The tracker check failed; the installed job is unchanged. Fix it, then run this again." >&2
     exit 1
 fi
-for file in seek_browser.py board_scrape.py config.json; do
-    mv -f "$next/$file" "$app/$file"
-done
-rm -rf "$next"  # also its __pycache__ from the check
-install -m 755 "$repo/scripts/seekscrape/run.sh" "$HOME/.local/bin/jobsearch-seekscrape"
+ln -s "$release" "$app/current.new"
+mv -fh "$app/current.new" "$app/current"
+install -m 755 "$repo/scripts/seekscrape/run.sh" "$HOME/.local/bin/jobsearch-seekscrape.new"
+mv -f "$HOME/.local/bin/jobsearch-seekscrape.new" "$HOME/.local/bin/jobsearch-seekscrape"
+# The files of installs before releases, and all but the last two releases.
+rm -f "$app/seek_browser.py" "$app/board_scrape.py" "$app/config.json"
+rm -rf "$app/__pycache__" "$app/next"
+ls -1d "$app"/releases/*/ | sort | sed '$d' | sed '$d' | while read -r old; do rm -rf "$old"; done
 
-cat > "$plist" <<PLIST
+cat > "$plist.new" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -94,7 +108,17 @@ cat > "$plist" <<PLIST
 </plist>
 PLIST
 
-launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$plist"
+# launchd is only touched when the schedule itself changed: the wrapper it runs was
+# replaced in place above.
+if cmp -s "$plist.new" "$plist" && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
+    rm -f "$plist.new"
+else
+    mv -f "$plist.new" "$plist"
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    if ! launchctl bootstrap "gui/$(id -u)" "$plist"; then
+        echo "launchctl bootstrap failed: the job is installed but NOT scheduled. Run this again." >&2
+        exit 1
+    fi
+fi
 echo "Installed. Runs daily at 09:15. Try it now with: jobsearch-seekscrape --dry-run"
 echo "Logs: $logs/seek_scrape.{out,err}.log"
