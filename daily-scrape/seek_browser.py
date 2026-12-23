@@ -66,6 +66,8 @@ DETAILS_QUERY = (
 READ_PAGE_JS = """(() => JSON.stringify({
   title: document.title,
   url: location.href,
+  status: (performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0,
+  zeroResults: !!document.querySelector('[data-automation=search-zero-results]'),
   challenge: /Attention Required|Just a moment/.test(document.title)
     || !!document.querySelector('iframe[src*="challenges.cloudflare.com"]'),
   cards: [...document.querySelectorAll('article[data-job-id]')].map(e => ({
@@ -94,6 +96,11 @@ DETAILS_JS = """(async () => {
 
 class BrowserError(Exception):
     """The browser is missing, hung, off Seek, or showed a Cloudflare challenge."""
+
+
+class SearchFailed(Exception):
+    """One search's page loaded but can't be trusted (an error status, or no cards
+    without Seek's own no-results notice); that search is reported, the rest go on."""
 
 
 class DetailsUnavailable(Exception):
@@ -361,6 +368,12 @@ def read_search(browser, cfg, search, warnings):
                                % (result.get("url"), search_url(cfg, search, page)))
         if result.get("challenge"):
             raise BrowserError("Seek showed a Cloudflare challenge (%s); not answering it" % result.get("title"))
+        status = result.get("status") or 0
+        if status and not 200 <= status < 300:
+            raise SearchFailed("page %d answered HTTP %s" % (page, status))
+        if page == 1 and not result.get("cards") and not result.get("zeroResults"):
+            raise SearchFailed("no job cards and no no-results notice; Seek may be throttling or "
+                               "its page has changed")
         new = [c for c in result.get("cards", []) if c.get("id") and c["id"] not in seen]
         seen.update(c["id"] for c in new)
         cards += [{"id": c["id"], "title": c.get("title") or "", "company": c.get("company") or "",
@@ -547,7 +560,13 @@ def scrape(browser, cfg, warnings, verbose=False):
     details_paused = False
     try:
         for search in bs.planned_searches(cfg, "seek"):
-            cards = read_search(browser, cfg, search, warnings)
+            try:
+                cards = read_search(browser, cfg, search, warnings)
+            except SearchFailed as exc:
+                failed = "seek '%s' failed: %s" % (bs.search_label(search), exc)
+                warnings.append(failed)
+                stopped = failed if not stopped else "%s; %s" % (stopped, failed)
+                continue
             counts[bs.search_label(search)] = len(cards)
             if verbose:
                 print("  seek '%s' -> %d" % (bs.search_label(search), len(cards)), file=sys.stderr)

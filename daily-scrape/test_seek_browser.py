@@ -240,6 +240,7 @@ class FakeBrowser:
     def __init__(self, pages, jobs, challenge=False, host="au.seek.com", body=None):
         self.pages, self.jobs, self.challenge, self.url = pages, jobs, challenge, None
         self.host, self.body, self.fetched = host, body, []
+        self.status = 200
 
     def open(self, url):
         self.url = url
@@ -252,7 +253,8 @@ class FakeBrowser:
             return {"status": 200, "host": self.host, "body": body}
         cards = self.pages.get(self.url, [])
         here = (self.url or "https://www.seek.com.au/x").replace("www.seek.com.au", self.host)
-        return {"title": "t", "challenge": self.challenge, "url": here,
+        return {"title": "t", "challenge": self.challenge, "url": here, "status": self.status,
+                "zeroResults": not cards,
                 "cards": [{"id": c[0], "title": c[1], "listed": c[2] if len(c) > 2 else ""} for c in cards]}
 
 
@@ -481,6 +483,33 @@ class ScrapeTest(unittest.TestCase):
         browser.eval = lambda js: dict(real_eval(js), url="https://au.seek.com/chef-jobs")
         _, _, stopped = sb.scrape(browser, self.CFG, [])
         self.assertIn("another run", stopped)
+
+    def test_a_failed_search_is_reported_and_the_others_go_on(self):
+        local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        remote = sb.search_url(self.CFG, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
+        browser = FakeBrowser(pages={remote: [("5", "Elixir Developer")]},
+                              jobs={"5": self.job("Elixir Developer")})
+        real_eval = browser.eval
+
+        def eval_(js):
+            result = real_eval(js)
+            if "jobDetails" not in js and browser.url == local:
+                result = dict(result, zeroResults=False)  # empty, but not Seek's no-results page
+            return result
+
+        browser.eval = eval_
+        warnings = []
+        with mock.patch.object(bs, "within_window", lambda posted, hours: True):
+            jobs, counts, stopped = sb.scrape(browser, self.CFG, warnings)
+        self.assertIn("Software Engineer' failed", stopped)
+        self.assertEqual([j["external_id"] for j in jobs], ["seek-5"])
+
+    def test_an_error_status_fails_the_search(self):
+        local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        browser = FakeBrowser(pages={local: [("1", "Software Engineer")]}, jobs={})
+        browser.status = 429
+        with self.assertRaisesRegex(sb.SearchFailed, "429"):
+            sb.read_search(browser, self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL), [])
 
     def test_a_challenge_stops_the_run(self):
         browser = FakeBrowser(pages={}, jobs={}, challenge=True)
