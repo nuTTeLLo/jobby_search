@@ -468,8 +468,9 @@ def to_posting(job_id, card, job):
         "job_url": "%s/job/%s" % (SEEK_HOST, job_id),
         "apply_url": "",
         "source": "seek",
-        "posted_date": (posted_date((job.get("listedAt") or {}).get("dateTimeUtc"))
-                        or listed_date(card.get("listed"))),
+        # Only Seek's own listing time is published: an estimate from the card would
+        # replace a stored date that came from it. The estimate still decides recency.
+        "posted_date": posted_date((job.get("listedAt") or {}).get("dateTimeUtc")),
         "apply_type": apply_type,
         "description": html_to_text(job.get("content")),
     }
@@ -588,19 +589,20 @@ def scrape(browser, cfg, warnings, verbose=False):
                     if search.scope != bs.SCOPE_LOCAL and not bs.names_term(search.term, title):
                         warnings.append("seek %s (%s): details unavailable (%s); skipped" % (job_id, title, job))
                         continue
-                    warnings.append("seek %s (%s): details unavailable (%s); sent from its card only"
-                                    % (job_id, title, job))
                     posting = card_posting(card)
                     # Recency from the card's own "15h ago" (the posting itself carries
                     # no date): a blank one would pass within_window unchecked.
                     if bs.within_window(listed_date(card.get("listed")), cfg["hours_old"]):
                         jobs[job_id] = posting
+                        warnings.append("seek %s (%s): details unavailable (%s); sent from its card only"
+                                        % (job_id, title, job))
                     continue
                 posting = to_posting(job_id, card, job)
                 # Seek's own title can differ from the card's; it is what gets stored.
                 if not title_passes(search, posting["job_title"]):
                     continue
-                if not bs.within_window(posting["posted_date"], cfg["hours_old"]):
+                if not bs.within_window(posting["posted_date"] or listed_date(card.get("listed")),
+                                        cfg["hours_old"]):
                     continue
                 if search.scope != bs.SCOPE_LOCAL and not bs.matches_niche(
                     search.term, posting["job_title"], niche_role_re, lambda: posting["description"]

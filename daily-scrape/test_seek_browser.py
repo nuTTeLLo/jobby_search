@@ -214,7 +214,7 @@ class ParsingTest(unittest.TestCase):
         self.assertEqual((fallback["company_name"], fallback["location"]), ("Card Co", "Melbourne VIC"))
         with mock.patch.object(sb, "listed_date", lambda label: "2026-12-20" if label == "1d ago" else ""):
             dated = sb.to_posting("1", dict(card, listed="1d ago"), {"listedAt": None})
-            self.assertEqual(dated["posted_date"], "2026-12-20")
+            self.assertEqual(dated["posted_date"], "")  # the card's estimate is never published
             both = sb.to_posting("1", dict(card, listed="1d ago"), {"listedAt": {"dateTimeUtc": "2026-12-21T00:00:00Z"}})
             self.assertEqual(both["posted_date"], "2026-12-21")
 
@@ -337,6 +337,22 @@ class ScrapeTest(unittest.TestCase):
             jobs, _, _ = sb.scrape(browser, self.CFG, [])
         self.assertEqual([j["external_id"] for j in jobs], ["seek-2"])  # the 3-day-old one is out
         self.assertEqual(jobs[0]["posted_date"], "")  # still sent without a date
+
+    def test_a_rejected_card_only_listing_is_not_reported_as_sent(self):
+        local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        browser = FakeBrowser(pages={local: [("1", "Software Engineer", "9d ago")]}, jobs={"1": None},
+                              body={"data": {}})
+        warnings = []
+        jobs, _, _ = sb.scrape(browser, self.CFG, warnings)
+        self.assertEqual(jobs, [])
+        self.assertFalse(any("card only" in w for w in warnings))
+
+    def test_an_enriched_listing_without_a_listing_time_is_window_checked_by_its_card(self):
+        local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        old = dict(self.job("Software Engineer"), listedAt=None)
+        browser = FakeBrowser(pages={local: [("1", "Software Engineer", "9d ago")]}, jobs={"1": old})
+        jobs, _, _ = sb.scrape(browser, self.CFG, [])
+        self.assertEqual(jobs, [])
 
     def test_a_transient_details_failure_is_asked_again(self):
         replies = iter([{"status": 503, "host": "au.seek.com", "body": None},
