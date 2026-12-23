@@ -634,6 +634,22 @@ def check_tracker(cfg):
     return 0
 
 
+LOCK_WAIT_SECONDS = 600
+
+
+def acquire(lock, wait_seconds):
+    """flock the file, retrying for up to wait_seconds. Whether it was taken."""
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(5)
+
+
 def format_digest(jobs, counts, warnings, run_time):
     lines = ["Seek browser scrape - %s" % run_time.strftime("%Y-%m-%d %H:%M %Z"), ""]
     lines += ["  %-28s %d" % (label, n) for label, n in counts.items()]
@@ -701,10 +717,11 @@ def main():
     lock_path = os.path.join(os.path.expanduser("~/.local/state"), "jobsearch-seekscrape.lock")
     os.makedirs(os.path.dirname(lock_path), exist_ok=True)
     lock = open(lock_path, "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return fail("another Seek run is using the browser; not starting a second")
+    # A live run waits a while for the lock, so a manual dry run can't make the
+    # scheduled run miss its day; a dry run, which someone is watching, doesn't wait.
+    if not acquire(lock, 0 if args.dry_run else LOCK_WAIT_SECONDS):
+        return fail("another Seek run is using the browser%s; not starting a second"
+                    % ("" if args.dry_run else " and still was after %dm" % (LOCK_WAIT_SECONDS // 60)))
 
     browser = None
     try:

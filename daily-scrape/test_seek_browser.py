@@ -186,6 +186,21 @@ class OpenTest(unittest.TestCase):
         self.assertTrue(any("6 tabs" in w for w in browser.warnings))
 
 
+class LockTest(unittest.TestCase):
+    def test_a_live_run_waits_for_the_lock_and_a_dry_run_does_not(self):
+        attempts = iter([BlockingIOError(), BlockingIOError(), None])
+
+        def flock(fd, op):
+            outcome = next(attempts)
+            if outcome:
+                raise outcome
+
+        with mock.patch.object(sb.fcntl, "flock", flock), mock.patch.object(sb.time, "sleep"):
+            self.assertTrue(sb.acquire(None, 60))
+        with mock.patch.object(sb.fcntl, "flock", mock.Mock(side_effect=BlockingIOError())):
+            self.assertFalse(sb.acquire(None, 0))
+
+
 class ParsingTest(unittest.TestCase):
     def test_eval_output_is_decoded_twice(self):
         out = 'note\n' + json.dumps(json.dumps({"cards": [{"id": "1"}]})) + '\n'

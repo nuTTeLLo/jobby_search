@@ -44,7 +44,9 @@ may not allow automated access; it is kept to a handful of page loads a day.
    It ends with `jobsearch-seekscrape --check`, an authenticated call to the tracker
    that proves the URL, secret and account a live run needs.
 4. Try it: `jobsearch-seekscrape --dry-run --verbose` searches and prints what it
-   would post, without posting or sending anything.
+   would post, without posting or sending anything. Runs take turns with the
+   browser: a dry run started during another run stops at once, and a live run
+   waits up to 10 minutes for its turn.
 
 Logs go to `~/Library/Logs/JobSearch/seek_scrape.{out,err}.log`.
 
