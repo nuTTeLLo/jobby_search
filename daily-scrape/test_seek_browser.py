@@ -455,7 +455,7 @@ class ScrapeTest(unittest.TestCase):
     def test_a_niche_listing_without_details_is_skipped(self):
         remote = sb.search_url(self.CFG, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
         browser = FakeBrowser(pages={remote: [("1", "Backend Developer")]}, jobs={"1": None}, body={"data": {}})
-        jobs, _, _ = sb.scrape(browser, self.CFG, [])
+        jobs, _, _ = sb.scrape(browser, self.CFG, [])  # (and the run fails; see below)
         self.assertEqual(jobs, [])
 
     def test_badly_typed_details_are_unavailable(self):
@@ -503,6 +503,24 @@ class ScrapeTest(unittest.TestCase):
             jobs, counts, stopped = sb.scrape(browser, self.CFG, warnings)
         self.assertIn("Software Engineer' failed", stopped)
         self.assertEqual([j["external_id"] for j in jobs], ["seek-5"])
+
+    def test_a_failed_later_page_keeps_the_earlier_cards(self):
+        search = bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL)
+        page1, page2 = sb.search_url(self.CFG, search), sb.search_url(self.CFG, search, page=2)
+        browser = FakeBrowser(pages={page1: [(str(i), "Software Engineer") for i in range(20)]},
+                              jobs={str(i): self.job("Software Engineer") for i in range(20)})
+        real_eval = browser.eval
+        browser.eval = lambda js: dict(real_eval(js), status=503) if browser.url == page2 and "jobDetails" not in js else real_eval(js)
+        with mock.patch.object(bs, "within_window", lambda posted, hours: True):
+            jobs, _, stopped = sb.scrape(browser, self.CFG, [])
+        self.assertEqual(len(jobs), 20)
+        self.assertIn("20 earlier cards", stopped)
+
+    def test_a_skipped_niche_listing_fails_the_run(self):
+        remote = sb.search_url(self.CFG, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
+        browser = FakeBrowser(pages={remote: [("1", "Backend Developer")]}, jobs={"1": None}, body={"data": {}})
+        _, _, stopped = sb.scrape(browser, self.CFG, [])
+        self.assertIn("skipped", stopped)
 
     def test_an_error_status_fails_the_search(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))

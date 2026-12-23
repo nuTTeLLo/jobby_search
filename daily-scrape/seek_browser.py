@@ -100,7 +100,12 @@ class BrowserError(Exception):
 
 class SearchFailed(Exception):
     """One search's page loaded but can't be trusted (an error status, or no cards
-    without Seek's own no-results notice); that search is reported, the rest go on."""
+    without Seek's own no-results notice); that search is reported, the rest go on.
+    cards holds what its earlier pages gave, which are still used."""
+
+    def __init__(self, message, cards=()):
+        super().__init__(message)
+        self.cards = list(cards)
 
 
 class DetailsUnavailable(Exception):
@@ -370,7 +375,7 @@ def read_search(browser, cfg, search, warnings):
             raise BrowserError("Seek showed a Cloudflare challenge (%s); not answering it" % result.get("title"))
         status = result.get("status") or 0
         if status and not 200 <= status < 300:
-            raise SearchFailed("page %d answered HTTP %s" % (page, status))
+            raise SearchFailed("page %d answered HTTP %s" % (page, status), cards)
         if page == 1 and not result.get("cards") and not result.get("zeroResults"):
             raise SearchFailed("no job cards and no no-results notice; Seek may be throttling or "
                                "its page has changed")
@@ -564,9 +569,13 @@ def scrape(browser, cfg, warnings, verbose=False):
                 cards = read_search(browser, cfg, search, warnings)
             except SearchFailed as exc:
                 failed = "seek '%s' failed: %s" % (bs.search_label(search), exc)
+                if exc.cards:
+                    failed += " (its %d earlier cards were still used)" % len(exc.cards)
                 warnings.append(failed)
                 stopped = failed if not stopped else "%s; %s" % (stopped, failed)
-                continue
+                cards = exc.cards
+                if not cards:
+                    continue
             counts[bs.search_label(search)] = len(cards)
             if verbose:
                 print("  seek '%s' -> %d" % (bs.search_label(search), len(cards)), file=sys.stderr)
@@ -618,7 +627,11 @@ def scrape(browser, cfg, warnings, verbose=False):
                     # scrape sent results it could not enrich: unknown apply type, no
                     # description. Any other niche one needs its description to qualify.
                     if search.scope != bs.SCOPE_LOCAL and not bs.names_term(search.term, title):
-                        warnings.append("seek %s (%s): details unavailable (%s); skipped" % (job_id, title, job))
+                        # It can't go in without its description, so the run counts as
+                        # failed: the wrapper's retry may get it.
+                        skipped = "seek %s (%s): details unavailable (%s); skipped" % (job_id, title, job)
+                        warnings.append(skipped)
+                        stopped = skipped if not stopped else "%s; %s" % (stopped, skipped)
                         continue
                     posting = card_posting(card)
                     # Recency from the card's own "15h ago" (the posting itself carries
