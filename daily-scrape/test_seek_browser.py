@@ -34,25 +34,85 @@ class BrowserLookupTest(unittest.TestCase):
     def test_none_when_the_tab_has_no_browser(self):
         self.assertIsNone(sb.pick_browser(self.LISTING, ["window:empty"], {"/dev/ttys099"}))
 
-    def test_tab_found_by_label_and_its_tty_from_its_process(self):
-        window = {"window_id": "w2", "label": "job-browser",
-                  "layers": [{"blocks": [{"block_id": "b1"}]}]}
-        outputs = {
-            ("rex", "ls", "--json"): {"sessions": [{"session_id": "s1"}, {"session_id": "s2"}]},
-            ("rex", "window", "ls", "-s", "s1", "--json"): [{"window_id": "w1", "label": "shell"}],
-            ("rex", "window", "ls", "-s", "s2", "--json"): [window],
-            ("rex", "do", "-s", "s2", "-b", "b1", "com.superlogical.terminal.process"): {"child": {"pid": 42}},
-            ("terminal-browser", "ls", "--all", "--json"): self.LISTING,
-        }
+    def fake_rex(self, sessions, windows, foreground="fish", listing=None):
+        """run_command for a Rex with these sessions and session s1's windows."""
+        calls = []
+        listing = listing if listing is not None else {"browsers": []}
+        windows = list(windows)
 
         def run(args, timeout=None):
+            calls.append(list(args))
+            key = tuple(args[:3])
+            if args[:3] == ["rex", "ls", "--json"]:
+                return json.dumps({"sessions": sessions})
+            if args[:3] == ["rex", "window", "ls"]:
+                return json.dumps(windows)
+            if args[:2] == ["rex", "do"]:
+                return json.dumps({"child": {"pid": 42}, "foreground": {"name": foreground}})
             if args[0] == "ps":
                 return "ttys025\n"
-            return json.dumps(outputs[tuple(args)])
+            if args[:2] == ["terminal-browser", "ls"]:
+                return json.dumps(listing)
+            if args[:2] == ["rex", "new"]:
+                windows[:] = [self.WINDOW]
+                return json.dumps({"session_id": "s-new"})
+            if args[:3] == ["rex", "window", "close"]:
+                windows[:] = []
+            if args[:3] == ["rex", "window", "new"]:
+                windows[:] = [self.WINDOW]
+            return ""
 
+        return run, calls
+
+    WINDOW = {"window_id": "w2", "label": "job-browser", "layers": [{"blocks": [{"block_id": "b1"}]}]}
+
+    def test_an_open_browser_in_the_tab_is_used_as_it_is(self):
+        run, calls = self.fake_rex([{"session_id": "s1", "label": "jobby-search"}], [self.WINDOW],
+                                   listing=self.LISTING)
         with mock.patch.object(sb, "run_command", run):
-            self.assertEqual(sb.rex_windows("job-browser"), [("s2", "w2", ["b1"])])
-            self.assertEqual(sb.find_browser("job-browser")["key"], "1-2")
+            self.assertEqual(sb.ensure_browser("jobby-search", "job-browser")["key"], "1-2")
+        self.assertFalse(any(c[:2] in (["rex", "new"], ["rex", "window"]) and c[2] in ("new", "close")
+                             for c in calls if len(c) > 2))
+
+    def started(self, sessions, windows, foreground="fish"):
+        run, calls = self.fake_rex(sessions, windows, foreground)
+        state = {"listing": {"browsers": []}}
+
+        def run_and_start(args, timeout=None):
+            if args[:2] == ["terminal-browser", "ls"]:
+                return json.dumps(state["listing"])
+            out = run(args, timeout)
+            if args[:3] in (["rex", "window", "new"], ["rex", "new", "jobby-search"]):
+                state["listing"] = self.LISTING  # the new tab's browser appears
+            return out
+
+        with mock.patch.object(sb, "run_command", run_and_start), mock.patch.object(sb.time, "sleep"):
+            entry = sb.ensure_browser("jobby-search", "job-browser")
+        return entry, calls
+
+    def test_a_missing_tab_is_created_with_the_browser_as_its_command(self):
+        entry, calls = self.started([{"session_id": "s1", "label": "jobby-search"}], [])
+        self.assertEqual(entry["key"], "1-2")
+        new = next(c for c in calls if c[:3] == ["rex", "window", "new"])
+        self.assertEqual(new[3:6], ["-s", "s1", "job-browser"])
+        self.assertIn("--focus=false", new)
+        self.assertEqual(new[-2:], ["open", "https://www.seek.com.au/"])
+
+    def test_an_idle_tab_without_a_browser_is_replaced(self):
+        _, calls = self.started([{"session_id": "s1", "label": "jobby-search"}], [self.WINDOW], foreground="fish")
+        self.assertIn(["rex", "window", "close", "-s", "s1", "w2"], calls)
+
+    def test_a_busy_tab_without_a_browser_is_left_alone(self):
+        run, calls = self.fake_rex([{"session_id": "s1", "label": "jobby-search"}], [self.WINDOW], foreground="vim")
+        with mock.patch.object(sb, "run_command", run):
+            with self.assertRaisesRegex(sb.BrowserError, "not touching it"):
+                sb.ensure_browser("jobby-search", "job-browser")
+        self.assertFalse(any(c[:3] == ["rex", "window", "close"] for c in calls))
+
+    def test_a_missing_session_is_created_with_the_tab(self):
+        _, calls = self.started([], [])
+        new = next(c for c in calls if c[:2] == ["rex", "new"])
+        self.assertEqual(new[2:5], ["jobby-search", "--window", "job-browser"])
 
     def test_prepare_opens_a_tab_when_there_is_none_and_checks_it_answers(self):
         calls = []

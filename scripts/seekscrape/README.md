@@ -12,9 +12,11 @@ instead: the node does not have the memory for it.
 
 ## How it works
 
-1. It finds the terminal-browser in the Rex tab named `job-browser`
-   (`SEEK_BROWSER_TAB` to change it). launchd cannot open a browser itself, so the
-   tab has to stay open with terminal-browser running in it.
+1. It uses the terminal-browser in the tab `job-browser` of the Rex session
+   `jobby-search` (`SEEK_BROWSER_TAB`, `SEEK_REX_SESSION` to change them), and
+   starts what's missing first: the session, the tab, or the browser in it, without
+   taking focus. A tab with no browser is replaced only if it's idle (just a shell, or
+   nothing running); anything else running there is left alone and reported.
 2. For each search in `daily-scrape/config.json` (the local terms in `seek_where`,
    and the remote ones across Australia) it loads Seek's search page and reads the
    job cards. Titles go through the board scrape's filters.
@@ -35,8 +37,7 @@ may not allow automated access; it is kept to a handful of page loads a day.
 
 1. The fit sweep's settings, `~/.config/jobsearch/fitsweep.env`, must be filled in
    (`scripts/fitsweep/install.sh` creates it). This uses the same tracker account.
-2. Open a Rex tab named `job-browser` and run `terminal-browser open https://www.seek.com.au/`
-   in it. Leave it open.
+2. Rex must be running. The job opens its own browser, in `jobby-search` / `job-browser`.
 3. Run `scripts/seekscrape/install.sh`.
    It ends with `jobsearch-seekscrape --check`, an authenticated call to the tracker
    that proves the URL, secret and account a live run needs.

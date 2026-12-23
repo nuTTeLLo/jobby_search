@@ -3,8 +3,9 @@
 
 Since mid-December 2026 Cloudflare refuses Seek's search to scripted clients (the
 cluster's JobSpy scraper and curl get 403 on every page), while a real browser gets
-through. So this runs on the Mac, in the terminal-browser instance kept open in the
-Rex tab named `job-browser` (SEEK_BROWSER_TAB), and posts to the same ingest as the
+through. So this runs on the Mac, in a terminal-browser kept in the tab `job-browser`
+(SEEK_BROWSER_TAB) of the Rex session `jobby-search` (SEEK_REX_SESSION), started there
+when missing, and posts to the same ingest as the
 cluster's board scrape, with the same `seek-` ids, filters and posting shape.
 
 For each search in config.json it loads Seek's search page, reads the job cards (id
@@ -24,6 +25,7 @@ import math
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -37,6 +39,11 @@ import board_scrape as bs
 SEEK_HOST = "https://www.seek.com.au"
 MELBOURNE = ZoneInfo("Australia/Melbourne")
 DEFAULT_BROWSER_TAB = "job-browser"
+DEFAULT_REX_SESSION = "jobby-search"
+# How long a browser the run started has to show up in terminal-browser's list.
+BROWSER_START_TIMEOUT = 60
+# A tab whose panes run only these (or nothing) is idle, and can be replaced.
+IDLE_PROCESSES = {"login", "fish", "-fish", "zsh", "-zsh", "bash", "-bash", "sh", "-sh"}
 DEFAULT_SEEK_WHERE = "Melbourne VIC"
 # terminal-browser and rex calls each get this long; one has hung before.
 COMMAND_TIMEOUT = 60
@@ -125,22 +132,26 @@ def run_command(args, timeout=COMMAND_TIMEOUT):
     return done.stdout
 
 
-def rex_windows(label, rex="rex"):
-    """[(session id, window id, [block ids])] of the Rex windows (tabs) with this
-    label, across all sessions."""
-    sessions = json.loads(run_command([rex, "ls", "--json"])).get("sessions", [])
-    found = []
-    for session in sessions:
-        out = run_command([rex, "window", "ls", "-s", session["session_id"], "--json"])
-        windows = json.loads(out)
-        if isinstance(windows, dict):
-            windows = windows.get("windows", [])
-        for window in windows:
-            if window.get("label") != label:
-                continue
-            blocks = [b["block_id"] for layer in window.get("layers", []) for b in layer.get("blocks", [])]
-            found.append((session["session_id"], window["window_id"], blocks))
-    return found
+def rex_session(label, rex="rex"):
+    """The id of the Rex session with this label, or None."""
+    for session in json.loads(run_command([rex, "ls", "--json"])).get("sessions", []):
+        if session.get("label") == label:
+            return session["session_id"]
+    return None
+
+
+def rex_windows(session_id, label, rex="rex"):
+    """[(window id, [block ids])] of the session's windows (tabs) with this label."""
+    windows = json.loads(run_command([rex, "window", "ls", "-s", session_id, "--json"]))
+    if isinstance(windows, dict):
+        windows = windows.get("windows", [])
+    return [(w["window_id"], [b["block_id"] for layer in w.get("layers", []) for b in layer.get("blocks", [])])
+            for w in windows if w.get("label") == label]
+
+
+def block_process(session_id, block_id, rex="rex"):
+    return json.loads(run_command([rex, "do", "-s", session_id, "-b", block_id,
+                                   "com.superlogical.terminal.process"]))
 
 
 def block_ttys(session_id, block_ids, rex="rex"):
@@ -150,8 +161,7 @@ def block_ttys(session_id, block_ids, rex="rex"):
     pane a browser is in, only its tty, so the tty is what ties a browser to a tab."""
     ttys = set()
     for block_id in block_ids:
-        info = json.loads(run_command([rex, "do", "-s", session_id, "-b", block_id,
-                                       "com.superlogical.terminal.process"]))
+        info = block_process(session_id, block_id, rex)
         pid = (info.get("child") or {}).get("pid")
         if not pid:
             continue
@@ -172,19 +182,62 @@ def pick_browser(listing, window_ids, ttys):
     return None
 
 
-def find_browser(label):
-    windows = rex_windows(label)
+def find_browser(session_id, label):
+    """The terminal-browser shown in the session's tab with this label, or None."""
+    windows = rex_windows(session_id, label)
     if not windows:
-        raise BrowserError("no Rex tab named %r; open it and run terminal-browser there" % label)
-    window_ids = [window_id for _, window_id, _ in windows]
+        return None
     ttys = set()
-    for session_id, _, blocks in windows:
+    for _, blocks in windows:
         ttys |= block_ttys(session_id, blocks)
     listing = json.loads(run_command(["terminal-browser", "ls", "--all", "--json"]))
-    entry = pick_browser(listing, window_ids, ttys)
-    if not entry:
-        raise BrowserError("the Rex tab %r has no terminal-browser running; start one there" % label)
-    return entry
+    return pick_browser(listing, [window_id for window_id, _ in windows], ttys)
+
+
+def is_idle(session_id, blocks):
+    """Whether every pane of a tab is just a shell, or has nothing running."""
+    for block_id in blocks:
+        foreground = block_process(session_id, block_id).get("foreground") or {}
+        if foreground.get("name") and foreground["name"] not in IDLE_PROCESSES:
+            return False
+    return True
+
+
+def ensure_browser(session_label, tab_label):
+    """The terminal-browser in Rex session `session_label`, tab `tab_label`,
+    starting whatever is missing: the session, the tab, or the browser in it.
+
+    The browser is started as the tab's own command, not typed into a shell: a
+    shell in a tab made from launchd may never get past login. A tab with no browser
+    is replaced only if it is idle; anything else running there is left alone."""
+    open_browser = [shutil.which("terminal-browser") or "/opt/homebrew/bin/terminal-browser",
+                    "open", SEEK_HOST + "/"]
+    session_id = rex_session(session_label)
+    if session_id:
+        entry = find_browser(session_id, tab_label)
+        if entry:
+            return entry
+        for window_id, blocks in rex_windows(session_id, tab_label):
+            if not is_idle(session_id, blocks):
+                raise BrowserError("the Rex tab %r in %r has no terminal-browser but is running something "
+                                   "else; not touching it" % (tab_label, session_label))
+            run_command(["rex", "window", "close", "-s", session_id, window_id])
+        run_command(["rex", "window", "new", "-s", session_id, tab_label, "--focus=false", "--keep-open",
+                     "--", *open_browser])
+    else:
+        out = run_command(["rex", "new", session_label, "--window", tab_label, "--keep-open", "--json",
+                           "--", *open_browser])
+        session_id = json.loads(out).get("session_id") or rex_session(session_label)
+        if not session_id:
+            raise BrowserError("created the Rex session %r but cannot find it" % session_label)
+    deadline = time.monotonic() + BROWSER_START_TIMEOUT
+    while time.monotonic() < deadline:
+        time.sleep(3)
+        entry = find_browser(session_id, tab_label)
+        if entry:
+            return entry
+    raise BrowserError("started terminal-browser in the Rex tab %r but it did not show up within %ds"
+                       % (tab_label, BROWSER_START_TIMEOUT))
 
 
 class Browser:
@@ -455,8 +508,9 @@ def card_posting(card):
         "job_url": "%s/job/%s" % (SEEK_HOST, card["id"]),
         "apply_url": "",
         "source": "seek",
-        # From the card's "15h ago": a blank date would replace one already stored.
-        "posted_date": listed_date(card.get("listed")),
+        # Blank: the ingest then keeps a date already stored from a full read, which
+        # beats an estimate from the card's "15h ago".
+        "posted_date": "",
         "apply_type": bs.APPLY_UNKNOWN,
         "description": "",
     }
@@ -645,7 +699,8 @@ def main():
     browser = None
     try:
         label = os.environ.get("SEEK_BROWSER_TAB") or DEFAULT_BROWSER_TAB
-        entry = find_browser(label)
+        session = os.environ.get("SEEK_REX_SESSION") or DEFAULT_REX_SESSION
+        entry = ensure_browser(session, label)
         browser = Browser(entry["key"])
         browser.prepare(entry, label)
         warnings.extend(browser.warnings)

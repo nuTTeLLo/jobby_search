@@ -94,7 +94,7 @@ boards is grouped on read by normalised company + title (`match_key`). See
 Seek is no longer in the CronJob: since mid-December 2026 Cloudflare 403s Seek's search
 to any scripted client, from any IP, while a real browser gets through. `daily-scrape/seek_browser.py`
 runs on the Mac at 09:15 (launchd `com.jobbysearch.seekscrape`) in the terminal-browser
-kept open in the Rex tab `job-browser`, reads Seek's search pages, takes each posting's
+in the Rex session `jobby-search`, tab `job-browser` (started there when missing), reads Seek's search pages, takes each posting's
 details from Seek's GraphQL `jobDetails` inside the page, and posts them to the same
 ingest with the same `seek-` ids and filters. It never answers a Cloudflare challenge.
 Chromium can't run in the cluster: on the Pi it never finished launching and thrashed
