@@ -561,8 +561,20 @@ def scrape(browser, cfg, warnings, verbose=False):
                 if (search.scope != bs.SCOPE_LOCAL and not bs.names_term(search.term, title)
                         and not niche_role_re.search(title)):
                     continue
-                if job_id not in details and details_paused:
-                    # Seek's details are failing: stop asking, but keep discovering.
+                needs_description = search.scope != bs.SCOPE_LOCAL and not bs.names_term(search.term, title)
+                if job_id not in details and details_paused and needs_description:
+                    # Paused, but this one can't go in from its card: ask once (no
+                    # retry), and a reply means details are back, so the pause ends.
+                    try:
+                        details[job_id] = fetch_job(browser, job_id)
+                        details_paused, failures_in_a_row = False, 0
+                    except DetailsUnavailable as exc:
+                        details[job_id] = exc
+                    finally:
+                        time.sleep(random.uniform(1.5, 3.0))
+                elif job_id not in details and details_paused:
+                    # Seek's details are failing: stop asking for ones the card can
+                    # stand in for, but keep discovering.
                     details[job_id] = DetailsUnavailable("not asked; details paused")
                 elif job_id not in details:
                     try:
@@ -574,7 +586,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                         if failures_in_a_row >= MAX_DETAIL_FAILURES:
                             details_paused = True
                             stopped = ("%d details failures in a row; later postings were sent from their "
-                                       "cards, and niche ones needing a description were skipped"
+                                       "cards, and niche ones needing a description were asked once each"
                                        % MAX_DETAIL_FAILURES)
                     finally:
                         time.sleep(random.uniform(1.5, 3.0))

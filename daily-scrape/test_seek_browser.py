@@ -322,6 +322,29 @@ class ScrapeTest(unittest.TestCase):
         self.assertEqual(browser.fetched, ["1", "1", "2", "2", "3", "3"])  # each asked twice, then paused
         self.assertEqual([j["external_id"] for j in jobs], ["seek-%d" % i for i in range(1, 6)])
 
+    def test_while_paused_a_niche_listing_needing_its_description_is_still_asked(self):
+        local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        remote = sb.search_url(self.CFG, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
+        browser = FakeBrowser(pages={local: [(str(i), "Software Engineer") for i in range(1, 4)],
+                                     remote: [("9", "Backend Developer")]},
+                              jobs={"1": None, "2": None, "3": None,
+                                    "9": self.job("Backend Developer", "<p>We use Elixir</p>")})
+        failing = {"1", "2", "3"}
+        real_eval = browser.eval
+
+        def eval_(js):
+            result = real_eval(js)
+            if "jobDetails" in js and browser.fetched[-1] in failing:
+                return dict(result, body={"data": {}})
+            return result
+
+        browser.eval = eval_
+        with mock.patch.object(bs, "within_window", lambda posted, hours: True):
+            jobs, _, stopped = sb.scrape(browser, self.CFG, [])
+        self.assertIn("in a row", stopped)
+        self.assertIn("9", browser.fetched)  # asked despite the pause
+        self.assertIn("seek-9", [j["external_id"] for j in jobs])
+
     def test_a_local_listing_without_details_is_sent_from_its_card(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
         browser = FakeBrowser(pages={local: [("1", "Software Engineer")]}, jobs={"1": None}, body={"data": {}})
