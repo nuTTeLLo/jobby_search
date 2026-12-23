@@ -429,10 +429,11 @@ class ScrapeTest(unittest.TestCase):
         self.assertEqual(jobs, [])
 
     def test_a_transient_details_failure_is_asked_again(self):
+        job = self.job("x")
         replies = iter([{"status": 503, "host": "au.seek.com", "body": None},
-                        {"status": 200, "host": "au.seek.com", "body": {"data": {"jobDetails": {"job": {"title": "x"}}}}}])
+                        {"status": 200, "host": "au.seek.com", "body": {"data": {"jobDetails": {"job": job}}}}])
         browser = mock.Mock(eval=lambda js: next(replies))
-        self.assertEqual(sb.fetch_job_with_retry(browser, "1"), {"title": "x"})
+        self.assertEqual(sb.fetch_job_with_retry(browser, "1"), job)
 
     def test_the_cluster_tracker_default_is_not_used_from_the_mac(self):
         env = {"TRACKER_USER_ID": "u", "TRACKER_EMAIL": "e", "JWT_SECRET": "s", "TRACKER_URL": ""}
@@ -496,7 +497,10 @@ class ScrapeTest(unittest.TestCase):
         for job in ({"title": 5}, {"isLinkOut": "yes"}, {"advertiser": "Acme"},
                     {"location": {"label": 3}}, {"listedAt": {"dateTimeUtc": 0}}):
             self.assertIsNotNone(sb.job_shape_problem(job), job)
-        self.assertIsNone(sb.job_shape_problem({"title": None, "advertiser": None, "location": {"label": None}}))
+        full = {"title": None, "isLinkOut": None, "content": None, "advertiser": None,
+                "location": {"label": None}, "listedAt": None}
+        self.assertIsNone(sb.job_shape_problem(full))
+        self.assertIn("reply without", sb.job_shape_problem({}))
 
     def test_details_are_not_requested_off_seek(self):
         js = sb.DETAILS_JS % (json.dumps(list(sb.SEEK_HOSTS)), json.dumps("1"), json.dumps("q"))

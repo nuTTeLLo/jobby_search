@@ -452,7 +452,11 @@ JOB_NESTED = {"advertiser": "name", "location": "label", "listedAt": "dateTimeUt
 
 
 def job_shape_problem(job):
-    """Why a jobDetails job can't be used as one, or None."""
+    """Why a jobDetails job can't be used as one, or None. GraphQL returns every
+    field the query selects, null or not, so a missing one means a broken reply."""
+    missing = [f for f in list(JOB_FIELDS) + list(JOB_NESTED) if f not in job]
+    if missing:
+        return "reply without %s" % ", ".join(missing)
     for field, kind in JOB_FIELDS.items():
         if job.get(field) is not None and not isinstance(job[field], kind):
             return "%s is %s" % (field, type(job[field]).__name__)
