@@ -16,7 +16,9 @@ instead: the node does not have the memory for it.
    `jobby-search` (`SEEK_BROWSER_TAB`, `SEEK_REX_SESSION` to change them), and
    starts what's missing first: the session, the tab, or the browser in it, without
    taking focus. A tab with no browser is replaced only if it's idle (just a shell, or
-   nothing running); anything else running there is left alone and reported.
+   nothing running); anything else running there is left alone and reported. Leave
+   that tab to the job: Rex has no close-if-idle, so something started there in the
+   moment between the job's last check and its close would be closed with the tab.
 2. For each search in `daily-scrape/config.json` (the local terms in `seek_where`,
    and the remote ones across Australia) it loads Seek's search page and reads the
    job cards. Titles go through the board scrape's filters.

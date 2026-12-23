@@ -238,7 +238,7 @@ class FakeBrowser:
         cards = self.pages.get(self.url, [])
         here = (self.url or "https://www.seek.com.au/x").replace("www.seek.com.au", self.host)
         return {"title": "t", "challenge": self.challenge, "url": here,
-                "cards": [{"id": i, "title": t} for i, t in cards]}
+                "cards": [{"id": c[0], "title": c[1], "listed": c[2] if len(c) > 2 else ""} for c in cards]}
 
 
 class ScrapeTest(unittest.TestCase):
@@ -323,14 +323,20 @@ class ScrapeTest(unittest.TestCase):
         jobs, _, _ = sb.scrape(browser, self.CFG, [])
         self.assertEqual([j["external_id"] for j in jobs], ["seek-1"])
 
-    def test_an_old_card_only_listing_is_dropped(self):
+    def test_card_only_listings_are_kept_or_dropped_by_their_card_age(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
-        browser = FakeBrowser(pages={local: [("1", "Software Engineer")]}, jobs={"1": None}, body={"data": {}})
-        browser.pages[local] = [("1", "Software Engineer")]
-        with mock.patch.object(sb, "listed_date", lambda label: "2026-12-01"), \
-                mock.patch.object(bs, "within_window", lambda posted, hours: posted >= "2026-12-20"):
+        browser = FakeBrowser(pages={local: [("1", "Software Engineer", "3d ago"), ("2", "Software Engineer", "5h ago")]},
+                              jobs={"1": None, "2": None}, body={"data": {}})
+
+        class Fixed(sb.datetime):  # a controlled clock for both modules' "now"
+            @classmethod
+            def now(cls, tz=None):
+                return sb.datetime(2026, 12, 22, 9, 15, tzinfo=sb.MELBOURNE).astimezone(tz)
+
+        with mock.patch.object(sb, "datetime", Fixed), mock.patch.object(bs, "datetime", Fixed):
             jobs, _, _ = sb.scrape(browser, self.CFG, [])
-        self.assertEqual(jobs, [])
+        self.assertEqual([j["external_id"] for j in jobs], ["seek-2"])  # the 3-day-old one is out
+        self.assertEqual(jobs[0]["posted_date"], "")  # still sent without a date
 
     def test_a_transient_details_failure_is_asked_again(self):
         replies = iter([{"status": 503, "host": "au.seek.com", "body": None},

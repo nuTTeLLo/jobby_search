@@ -221,6 +221,12 @@ def ensure_browser(session_label, tab_label):
             if not is_idle(session_id, blocks):
                 raise BrowserError("the Rex tab %r in %r has no terminal-browser but is running something "
                                    "else; not touching it" % (tab_label, session_label))
+            # Checked again just before closing, to keep the gap in which someone
+            # could start something there as short as Rex allows (it has no
+            # close-if-idle); the README asks that the tab be left to the job.
+            if not is_idle(session_id, blocks):
+                raise BrowserError("the Rex tab %r in %r started running something; not touching it"
+                                   % (tab_label, session_label))
             run_command(["rex", "window", "close", "-s", session_id, window_id])
         run_command(["rex", "window", "new", "-s", session_id, tab_label, "--focus=false", "--keep-open",
                      "--", *open_browser])
@@ -585,7 +591,9 @@ def scrape(browser, cfg, warnings, verbose=False):
                     warnings.append("seek %s (%s): details unavailable (%s); sent from its card only"
                                     % (job_id, title, job))
                     posting = card_posting(card)
-                    if bs.within_window(posting["posted_date"], cfg["hours_old"]):
+                    # Recency from the card's own "15h ago" (the posting itself carries
+                    # no date): a blank one would pass within_window unchecked.
+                    if bs.within_window(listed_date(card.get("listed")), cfg["hours_old"]):
                         jobs[job_id] = posting
                     continue
                 posting = to_posting(job_id, card, job)
