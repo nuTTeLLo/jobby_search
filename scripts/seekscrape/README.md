@@ -55,3 +55,14 @@ Logs go to `~/Library/Logs/JobSearch/seek_scrape.{out,err}.log`.
 
 If Seek starts challenging the browser on some network (a hotel's, say), reopen it
 through home with `terminal-browser open --ssh pi@kickapoo https://www.seek.com.au/`.
+
+## Deploying and rolling back
+
+The job relies on the tracker keeping a stored date, company and location when a
+refresh sends them empty, which came in the same change. So:
+
+- Deploy the backend from that change before installing this job.
+- To roll back only the backend, first stop this job
+  (`launchctl bootout gui/$(id -u)/com.jobbysearch.seekscrape`).
+- Before switching the job to another tracker, stop it the same way: a run waiting for
+  its retry keeps the tracker it started with.

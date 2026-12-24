@@ -32,17 +32,21 @@ load_settings() {
     # source, even if the settings file changed in the meantime. Restored before the
     # secret is fetched, so the secret matches the tracker; its value is still fetched
     # afresh, for a rotation or a 1Password failure that has since cleared.
-    if [ -n "${PINNED_TRACKER:-}" ]; then
-        if [ "${TRACKER_URL:-}|${TRACKER_USER_ID:-}|${TRACKER_EMAIL:-}|${OP_ENVIRONMENT:-}" != "$PINNED_TRACKER" ]; then
+    if [ -n "${PINNED_URL:-}" ]; then
+        if [ "${TRACKER_URL:-}" != "$PINNED_URL" ] || [ "${TRACKER_USER_ID:-}" != "$PINNED_USER" ] ||
+            [ "${TRACKER_EMAIL:-}" != "$PINNED_EMAIL" ] || [ "${OP_ENVIRONMENT:-}" != "$PINNED_ENV" ]; then
             echo "seekscrape: tracker settings changed since the first attempt; the retry keeps the first attempt's" >&2
         fi
-        IFS='|' read -r TRACKER_URL TRACKER_USER_ID TRACKER_EMAIL OP_ENVIRONMENT <<<"$PINNED_TRACKER"
+        # Separate variables, so no character in a setting can split it.
+        TRACKER_URL="$PINNED_URL" TRACKER_USER_ID="$PINNED_USER"
+        TRACKER_EMAIL="$PINNED_EMAIL" OP_ENVIRONMENT="$PINNED_ENV"
         export TRACKER_URL TRACKER_USER_ID TRACKER_EMAIL OP_ENVIRONMENT
     elif [ -n "${TRACKER_URL:-}" ] && [ -n "${TRACKER_USER_ID:-}" ] && [ -n "${TRACKER_EMAIL:-}" ] &&
         [ -n "${OP_ENVIRONMENT:-}" ]; then
         # Only a complete first read is pinned: blanks from an unreadable file are not,
         # so a retry after the file is back uses what it now says.
-        PINNED_TRACKER="$TRACKER_URL|$TRACKER_USER_ID|$TRACKER_EMAIL|$OP_ENVIRONMENT"
+        PINNED_URL="$TRACKER_URL" PINNED_USER="$TRACKER_USER_ID"
+        PINNED_EMAIL="$TRACKER_EMAIL" PINNED_ENV="$OP_ENVIRONMENT"
     fi
 
     # fnox loads ~/.config/fnox/config.toml (its global config) from any directory.

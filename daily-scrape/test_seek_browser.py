@@ -457,6 +457,41 @@ class ScrapeTest(unittest.TestCase):
         self.assertEqual(len(attempts), 3)  # one more try, in the niche search
         self.assertEqual(jobs[0]["description"], "Elixir all day")  # the card-only posting was replaced
 
+    def test_a_refetch_that_rules_a_card_only_listing_out_removes_it(self):
+        cfg = dict(self.CFG, search_terms=["Software Engineer"], remote_search_terms=["Elixir"])
+        local = sb.search_url(cfg, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        remote = sb.search_url(cfg, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
+        for later, kept in ((None, False), (self.job("Software Engineer Intern"), False),
+                            (self.job("Software Engineer", "<p>Go only</p>"), True)):
+            browser = FakeBrowser(pages={local: [("1", "Software Engineer", "5h ago")],
+                                         remote: [("1", "Software Engineer", "5h ago")]}, jobs={"1": later})
+            real_eval = browser.eval
+            attempts = []
+
+            def eval_(js, real_eval=real_eval, attempts=attempts):
+                result = real_eval(js)
+                if "jobDetails" in js:
+                    attempts.append(1)
+                    if len(attempts) <= 2:
+                        return dict(result, body={"data": {}})
+                return result
+
+            browser.eval = eval_
+            with mock.patch.object(sb, "within_window", lambda posted, hours: True):
+                jobs, _, _ = sb.scrape(browser, cfg, [])
+            self.assertEqual(bool(jobs), kept, later)  # removed, excluded, or only this search's rejection
+
+    def test_pages_follow_results_per_search(self):
+        search = bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL)
+        cfg = dict(self.CFG, results_per_search=40)
+        pages = {sb.search_url(cfg, search, page=n): [(str(n * 100 + i), "Software Engineer") for i in range(20)]
+                 for n in range(1, 6)}
+        browser = FakeBrowser(pages=pages, jobs={})
+        warnings = []
+        cards = sb.read_search(browser, cfg, search, warnings)
+        self.assertEqual(len(cards), 40)
+        self.assertTrue(any("results_per_search" in w for w in warnings))
+
     def test_a_local_listing_without_details_is_sent_from_its_card(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
         browser = FakeBrowser(pages={local: [("1", "Software Engineer")]}, jobs={"1": None}, body={"data": {}})

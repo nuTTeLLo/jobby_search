@@ -48,8 +48,10 @@ IDLE_PROCESSES = {"login", "fish", "-fish", "zsh", "-zsh", "bash", "-bash", "sh"
 DEFAULT_SEEK_WHERE = "Melbourne VIC"
 # terminal-browser and rex calls each get this long; one has hung before.
 COMMAND_TIMEOUT = 60
-# Seek's page size is about 20; stop well before a broken filter pages forever.
-MAX_PAGES = 5
+# Seek's page size is about 20. Pages are read up to the configured
+# results_per_search (as the board scrape asks JobSpy for), and never past this.
+SEEK_PAGE_SIZE = 20
+MAX_PAGES = 10
 # After the document has loaded, for Seek's results to render.
 PAGE_SETTLE_SECONDS = 3
 PAGE_LOAD_TIMEOUT = 45
@@ -425,7 +427,8 @@ def read_search(browser, cfg, search, warnings):
     """The job cards ({id, title, company, location}) from every page of one search,
     stopping at the first page with nothing new. A challenge raises BrowserError."""
     seen, cards = set(), []
-    for page in range(1, MAX_PAGES + 1):
+    pages = min(MAX_PAGES, max(1, math.ceil(cfg.get("results_per_search", 100) / SEEK_PAGE_SIZE)))
+    for page in range(1, pages + 1):
         try:
             browser.open(search_url(cfg, search, page))
             result = browser.eval(READ_PAGE_JS)
@@ -458,8 +461,8 @@ def read_search(browser, cfg, search, warnings):
             break
         time.sleep(random.uniform(3.0, 6.0))
     else:
-        warnings.append("seek '%s' still had results after %d pages; the rest were skipped"
-                        % (bs.search_label(search), MAX_PAGES))
+        warnings.append("seek '%s' still had results after %d pages (results_per_search); the rest were skipped"
+                        % (bs.search_label(search), pages))
     return cards
 
 
@@ -703,6 +706,15 @@ def scrape(browser, cfg, warnings, verbose=False):
             return False
         return not (exclude_re and exclude_re.search(title))
 
+    def globally_eligible(card, job):
+        """The checks that don't depend on the search: the exclude list on Seek's own
+        title, and the date window."""
+        posting = to_posting(card["id"], card, job)
+        if exclude_re and exclude_re.search(posting["job_title"]):
+            return False
+        return within_window(posting["posted_date"] or listed_date(card.get("listed"), card.get("seen_at")),
+                             cfg["hours_old"])
+
     def qualifying(search, card, job):
         """The posting from a card and its read details, if it qualifies for this
         search, or None. Used for fresh and cached details alike: a niche
@@ -809,6 +821,9 @@ def scrape(browser, cfg, warnings, verbose=False):
                         time.sleep(random.uniform(1.5, 3.0))
                 job = details[job_id] if job_id in details else paused_placeholder
                 if job is None:
+                    if job_id in card_only:  # its details now say Seek has taken it down
+                        jobs.pop(job_id, None)
+                        card_only.discard(job_id)
                     continue
                 if isinstance(job, DetailsUnavailable) and job_id in card_only:
                     continue  # already sent from its card
@@ -838,6 +853,11 @@ def scrape(browser, cfg, warnings, verbose=False):
                 posting = qualifying(search, card, job)
                 if posting:
                     jobs[job_id] = posting
+                    card_only.discard(job_id)
+                elif job_id in card_only and not globally_eligible(card, job):
+                    # Its details now rule it out for every search (an excluded title, or
+                    # out of the window), not only this one: the card's posting goes.
+                    jobs.pop(job_id, None)
                     card_only.discard(job_id)
             pending = []
             if deferred is not None:
