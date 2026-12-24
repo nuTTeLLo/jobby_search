@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Installs the Seek browser scrape on this Mac: copies daily-scrape's
-# seek_browser.py, board_scrape.py and config.json to
-# ~/.local/share/jobsearch-seekscrape with a venv of their own, installs run.sh as
-# ~/.local/bin/jobsearch-seekscrape, and loads a LaunchAgent that runs it daily at
-# 09:15, after the cluster's 09:00 board scrape and before the 10:00 fit sweep. A
-# Mac asleep at 09:15 runs it on waking.
+# Installs the Seek browser scrape on this Mac: a release of daily-scrape's
+# seek_browser.py, board_scrape.py and config.json under
+# ~/.local/share/jobsearch-seekscrape/releases (checked with an authenticated tracker
+# call, then switched to through the `current` symlink), a venv of its own, run.sh as
+# ~/.local/bin/jobsearch-seekscrape, and a LaunchAgent that runs it daily at 09:15,
+# after the cluster's 09:00 board scrape and before the 10:00 fit sweep. A Mac asleep
+# at 09:15 runs it on waking.
 #
 # Re-run after pulling changes. Needs the fit sweep's ~/.config/jobsearch/fitsweep.env
-# (scripts/fitsweep/install.sh creates it) and a terminal-browser kept open in the
-# Rex tab `job-browser` (see the README next to this script).
+# (scripts/fitsweep/install.sh creates it) and Rex running: the scrape starts its own
+# terminal-browser in Rex session `jobby-search`, tab `job-browser` (see the README).
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -73,10 +74,14 @@ ln -s "$release" "$app/current.new"
 mv -fh "$app/current.new" "$app/current"
 install -m 755 "$repo/scripts/seekscrape/run.sh" "$HOME/.local/bin/jobsearch-seekscrape.new"
 mv -f "$HOME/.local/bin/jobsearch-seekscrape.new" "$HOME/.local/bin/jobsearch-seekscrape"
-# The files of installs before releases, and all but the last two releases.
+# The files of installs before releases, and old releases: all but the last two,
+# and none from the last hour, which a run (40 minutes at most, with its retry) may
+# still be using.
 rm -f "$app/seek_browser.py" "$app/board_scrape.py" "$app/config.json"
 rm -rf "$app/__pycache__" "$app/next"
-ls -1d "$app"/releases/*/ | sort | sed '$d' | sed '$d' | while read -r old; do rm -rf "$old"; done
+ls -1d "$app"/releases/*/ | sort | sed '$d' | sed '$d' | while read -r old; do
+    if [ -n "$(find "$old" -maxdepth 0 -mmin +60)" ]; then rm -rf "$old"; fi
+done
 
 # plistlib writes it, so a path with &, < or > in it is escaped, not broken XML.
 LABEL="$label" WRAPPER="$HOME/.local/bin/jobsearch-seekscrape" LOGS="$logs" \

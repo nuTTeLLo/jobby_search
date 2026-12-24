@@ -65,7 +65,7 @@ case " $* " in *" --dry-run "* | *" --check "*) exit "$status" ;; esac
 if [ "$status" -ne 0 ]; then
     echo "seekscrape: exit $status; trying once more in $((RETRY_AFTER_SECONDS / 60))m" >&2
     sleep "$RETRY_AFTER_SECONDS"
-    scrape "retry" "$@"
+    SEEK_ATTEMPT=retry scrape "retry" "$@"
     status=$?
 fi
 exit "$status"

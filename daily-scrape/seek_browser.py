@@ -407,7 +407,10 @@ def read_search(browser, cfg, search, warnings):
         if page == 1 and not result.get("cards") and not result.get("zeroResults"):
             raise SearchFailed("no job cards and no no-results notice; Seek may be throttling or "
                                "its page has changed")
-        new = [c for c in result.get("cards", []) if c.get("id") and c["id"] not in seen]
+        # Seek's job ids are digits; anything else is not a card to trust with a
+        # GraphQL call, an ingest id or a tracker URL.
+        new = [c for c in result.get("cards", [])
+               if re.fullmatch(r"\d+", str(c.get("id") or "")) and c["id"] not in seen]
         seen.update(c["id"] for c in new)
         seen_at = datetime.now(MELBOURNE)  # card ages ("15h ago") are relative to this
         cards += [{"id": c["id"], "title": c.get("title") or "", "company": c.get("company") or "",
@@ -568,6 +571,19 @@ def listed_date(label, now=None):
     return when.astimezone(MELBOURNE).date().isoformat()
 
 
+def within_window(posted, hours_old):
+    """board_scrape.within_window, on Melbourne's calendar: Seek's dates here are
+    Melbourne dates, and the Mac may be in another zone (Singapore, say)."""
+    if not posted:
+        return True  # Seek's own date filter already constrained the search
+    try:
+        day = datetime.strptime(posted[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return True
+    days = max(1, -(-hours_old // 24))
+    return day >= (datetime.now(MELBOURNE) - timedelta(days=days)).date()
+
+
 def card_posting(card):
     """An ingest row from a search card alone, for when jobDetails can't be read."""
     return {
@@ -687,7 +703,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                     posting = card_posting(card)
                     # Recency from the card's own "15h ago" (the posting itself carries
                     # no date): a blank one would pass within_window unchecked.
-                    if bs.within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"]):
+                    if within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"]):
                         jobs[job_id] = posting
                         sent = "seek %s (%s): details unavailable (%s); sent from its card only" % (job_id, title, job)
                         warnings.append(sent)
@@ -698,7 +714,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                 # Seek's own title can differ from the card's; it is what gets stored.
                 if not title_passes(search, posting["job_title"]):
                     continue
-                if not bs.within_window(posting["posted_date"] or listed_date(card.get("listed"), card.get("seen_at")),
+                if not within_window(posting["posted_date"] or listed_date(card.get("listed"), card.get("seen_at")),
                                         cfg["hours_old"]):
                     continue
                 if search.scope != bs.SCOPE_LOCAL and not bs.matches_niche(
@@ -718,7 +734,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                 removed = card["id"] in details and details[card["id"]] is None
                 if (card["id"] not in jobs and not removed and current_search.scope == bs.SCOPE_LOCAL
                         and card["title"] and title_passes(current_search, card["title"])
-                        and bs.within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"])):
+                        and within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"])):
                     jobs[card["id"]] = card_posting(card)
     ordered = sorted(jobs.values(), key=lambda j: (j["company_name"].lower(), j["job_title"].lower()))
     return ordered, counts, stopped
@@ -769,10 +785,16 @@ def format_digest(jobs, counts, warnings, run_time):
     return "\n".join(lines)
 
 
+def run_title():
+    """"Seek (browser)", marked when this is run.sh's retry, so its messages aren't
+    taken for a second run's: the retry posts and summarises the same postings again."""
+    return "Seek (browser, retry)" if os.environ.get("SEEK_ATTEMPT") == "retry" else "Seek (browser)"
+
+
 def format_telegram(jobs, result, warnings, run_time, discovered_url):
     """board_scrape's summary, titled as the Seek run so the two can be told apart."""
     text = bs.format_telegram(jobs, result, warnings, run_time, discovered_url)
-    return text.replace("🔎 Job Discovery", "🔎 Seek (browser)", 1)
+    return text.replace("🔎 Job Discovery", "🔎 " + run_title(), 1)
 
 
 # ------------------------------------------------------------------------------ main
@@ -799,7 +821,7 @@ def main():
     def fail(message):
         print("FATAL: " + message, file=sys.stderr)
         if not args.dry_run:
-            bs.send_telegram(cfg, "❌ Seek (browser) — %s\n\n%s" % (run_time.strftime("%-d %b"), message))
+            bs.send_telegram(cfg, "❌ %s — %s\n\n%s" % (run_title(), run_time.strftime("%-d %b"), message))
         return 1
 
     # The wrapper passes settings it could not load as blank, so that this, not a

@@ -306,7 +306,7 @@ class ScrapeTest(unittest.TestCase):
                   "6": self.job("Backend Developer", "<p>We use Go</p>"),
                   "7": self.job("Head Chef", "<p>Elixir cocktails</p>")},
         )
-        with mock.patch.object(bs, "within_window", lambda posted, hours: posted >= "2026-12-20"):
+        with mock.patch.object(sb, "within_window", lambda posted, hours: posted >= "2026-12-20"):
             jobs, counts, stopped = sb.scrape(browser, self.CFG, [])
         self.assertIsNone(stopped)
         self.assertEqual(sorted(j["external_id"] for j in jobs), ["seek-1", "seek-5"])
@@ -360,7 +360,7 @@ class ScrapeTest(unittest.TestCase):
             return result
 
         browser.eval = eval_
-        with mock.patch.object(bs, "within_window", lambda posted, hours: True):
+        with mock.patch.object(sb, "within_window", lambda posted, hours: True):
             jobs, _, stopped = sb.scrape(browser, self.CFG, [])
         self.assertIn("in a row", stopped)
         self.assertIn("9", browser.fetched)  # asked despite the pause
@@ -512,6 +512,27 @@ class ScrapeTest(unittest.TestCase):
         with mock.patch.object(bs._TRACKER_OPENER, "open", return_value=reply):
             self.assertEqual(sb.check_tracker(cfg), 1)
 
+    def test_the_window_uses_melbourne_dates_wherever_the_mac_is(self):
+        class Fixed(sb.datetime):  # 00:30 on the 23rd in Melbourne is 21:30 on the 22nd in Singapore
+            @classmethod
+            def now(cls, tz=None):
+                return sb.datetime(2026, 12, 23, 0, 30, tzinfo=sb.MELBOURNE).astimezone(tz)
+
+        with mock.patch.object(sb, "datetime", Fixed):
+            self.assertTrue(sb.within_window("2026-12-22", 24))
+            self.assertFalse(sb.within_window("2026-12-21", 24))
+
+    def test_non_numeric_card_ids_are_dropped(self):
+        search = bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL)
+        browser = FakeBrowser(pages={sb.search_url(self.CFG, search): [("123", "A"), ("../x", "B"), ("", "C")]}, jobs={})
+        self.assertEqual([c["id"] for c in sb.read_search(browser, self.CFG, search, [])], ["123"])
+
+    def test_the_retry_is_named_in_its_messages(self):
+        with mock.patch.dict(sb.os.environ, {"SEEK_ATTEMPT": "retry"}):
+            self.assertEqual(sb.run_title(), "Seek (browser, retry)")
+        with mock.patch.dict(sb.os.environ, {"SEEK_ATTEMPT": ""}):
+            self.assertEqual(sb.run_title(), "Seek (browser)")
+
     def test_card_listing_label_becomes_a_melbourne_date(self):
         now = sb.datetime(2026, 12, 22, 9, 15, tzinfo=sb.MELBOURNE)
         self.assertEqual(sb.listed_date("15h ago", now), "2026-12-21")
@@ -545,7 +566,7 @@ class ScrapeTest(unittest.TestCase):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
         browser = FakeBrowser(pages={local: [("1", "Software Engineer")]},
                               jobs={"1": self.job("Software Engineer Intern")})
-        with mock.patch.object(bs, "within_window", lambda posted, hours: True):
+        with mock.patch.object(sb, "within_window", lambda posted, hours: True):
             jobs, _, _ = sb.scrape(browser, self.CFG, [])
         self.assertEqual(jobs, [])
 
@@ -572,7 +593,7 @@ class ScrapeTest(unittest.TestCase):
 
         browser.eval = eval_
         warnings = []
-        with mock.patch.object(bs, "within_window", lambda posted, hours: True):
+        with mock.patch.object(sb, "within_window", lambda posted, hours: True):
             jobs, counts, stopped = sb.scrape(browser, self.CFG, warnings)
         self.assertIn("Software Engineer' failed", stopped)
         self.assertEqual([j["external_id"] for j in jobs], ["seek-5"])
@@ -584,7 +605,7 @@ class ScrapeTest(unittest.TestCase):
                               jobs={str(i): self.job("Software Engineer") for i in range(20)})
         real_eval = browser.eval
         browser.eval = lambda js: dict(real_eval(js), status=503) if browser.url == page2 and "jobDetails" not in js else real_eval(js)
-        with mock.patch.object(bs, "within_window", lambda posted, hours: True):
+        with mock.patch.object(sb, "within_window", lambda posted, hours: True):
             jobs, _, stopped = sb.scrape(browser, self.CFG, [])
         self.assertEqual(len(jobs), 20)
         self.assertIn("20 earlier cards", stopped)
