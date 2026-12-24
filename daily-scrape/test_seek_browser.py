@@ -257,6 +257,17 @@ class TimeoutPageTest(unittest.TestCase):
         self.assertEqual(browser.url, url)
 
 
+class CommandTimeoutTest(unittest.TestCase):
+    def test_a_hung_browser_command_halts(self):
+        def run(*args, **kwargs):
+            raise sb.subprocess.TimeoutExpired(cmd="terminal-browser", timeout=60)
+
+        with mock.patch.object(sb.subprocess, "run", run):
+            with self.assertRaises(sb.BrowserError) as caught:
+                sb.run_command(["terminal-browser", "action", "--browser", "k", "--", "eval", "x"])
+        self.assertTrue(caught.exception.halt)
+
+
 class ParsingTest(unittest.TestCase):
     def test_eval_output_is_decoded_twice(self):
         out = 'note\n' + json.dumps(json.dumps({"cards": [{"id": "1"}]})) + '\n'
@@ -494,6 +505,41 @@ class ScrapeTest(unittest.TestCase):
         cards = sb.read_search(browser, cfg, search, warnings)
         self.assertEqual(len(cards), 40)
         self.assertTrue(any("results_per_search" in w for w in warnings))
+
+    def test_a_refetch_is_judged_by_every_search_that_accepted_the_card(self):
+        # Elixir: 1, 2, 3 fail twice each, so details pause (1 goes in from its card).
+        # Rust (paused): 1 names Rust, so Rust is noted as accepting it; 9 needs its
+        # description, is probed, succeeds, and ends the pause.
+        # Go: 1 is refetched; Go rejects it, Elixir rejects it, Rust (noted) accepts it.
+        cfg = dict(self.CFG, search_terms=[], remote_search_terms=["Elixir", "Rust", "Go"])
+        url = {t: sb.search_url(cfg, bs.Search(t, t, bs.SCOPE_REMOTE)) for t in ("Elixir", "Rust", "Go")}
+        browser = FakeBrowser(pages={url["Elixir"]: [("1", "Elixir Rust Developer", "5h ago"),
+                                                     ("2", "Elixir Developer", "5h ago"),
+                                                     ("3", "Elixir Developer", "5h ago")],
+                                     url["Rust"]: [("1", "Elixir Rust Developer", "5h ago"),
+                                                   ("9", "Backend Developer", "5h ago")],
+                                     url["Go"]: [("1", "Elixir Rust Developer", "5h ago")]},
+                              jobs={"1": self.job("Developer", "<p>Rust shop</p>"),
+                                    "2": self.job("Elixir Developer"), "3": self.job("Elixir Developer"),
+                                    "9": self.job("Backend Developer", "<p>Rust too</p>")})
+        real_eval = browser.eval
+        calls = {}
+
+        def eval_(js):
+            result = real_eval(js)
+            if "jobDetails" in js:
+                job_id = browser.fetched[-1]
+                calls[job_id] = calls.get(job_id, 0) + 1
+                if job_id in {"1", "2", "3"} and calls[job_id] <= 2:
+                    return dict(result, body={"data": {}})
+            return result
+
+        browser.eval = eval_
+        with mock.patch.object(sb, "within_window", lambda posted, hours: True):
+            jobs, _, _ = sb.scrape(browser, cfg, [])
+        one = [j for j in jobs if j["external_id"] == "seek-1"]
+        self.assertEqual(calls.get("1"), 3)  # two failures, then the Go search's refetch
+        self.assertEqual([j["description"] for j in one], ["Rust shop"])  # kept through Rust, enriched
 
     def test_a_local_listing_without_details_is_sent_from_its_card(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))

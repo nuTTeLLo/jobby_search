@@ -174,7 +174,9 @@ def run_command(args, timeout=COMMAND_TIMEOUT):
         env = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
         done = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
-        raise BrowserError("%s did not answer within %ds" % (" ".join(args[:3]), timeout))
+        # A hung browser command halts the run: nothing more is asked of Seek. (A page
+        # that is slow to load is Browser.open's own deadline, and stays recoverable.)
+        raise halting("%s did not answer within %ds" % (" ".join(args[:3]), timeout), ())
     except OSError as exc:
         raise BrowserError("cannot run %s: %s" % (args[0], exc))
     if done.returncode != 0:
@@ -726,7 +728,7 @@ def scrape(browser, cfg, warnings, verbose=False):
     counts, jobs, details = {}, {}, {}
     # Sent from their card alone so far: a later search may still get their details
     # (one more try each), and its fuller posting then replaces the card's.
-    card_only, refetched = {}, set()  # card_only: id -> the search that accepted its card
+    card_only, refetched = {}, set()  # card_only: id -> every search that accepted its card
     _throttle_waited[0] = 0  # this run's share of THROTTLE_WAIT_BUDGET
     failures_in_a_row = 0
     stopped = None
@@ -817,7 +819,13 @@ def scrape(browser, cfg, warnings, verbose=False):
                         card_only.pop(job_id, None)
                     continue
                 if isinstance(job, DetailsUnavailable) and job_id in card_only:
-                    continue  # already sent from its card
+                    # Already sent from its card; this search accepting it too is noted, so
+                    # a later refetch is judged by every search that let it in.
+                    if ((search.scope == bs.SCOPE_LOCAL or bs.names_term(search.term, title))
+                            and within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"])
+                            and search not in card_only[job_id]):
+                        card_only[job_id].append(search)
+                    continue
                 if isinstance(job, DetailsUnavailable):
                     # A local listing, or a niche one whose title names the term,
                     # qualifies on its card alone, so it still goes in, as the board
@@ -835,7 +843,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                     # no date): a blank one would pass within_window unchecked.
                     if within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"]):
                         jobs[job_id] = posting
-                        card_only[job_id] = search
+                        card_only[job_id] = [search]
                         sent = "seek %s (%s): details unavailable (%s); sent from its card only" % (job_id, title, job)
                         warnings.append(sent)
                         # The run counts as failed, so the wrapper's retry may get its details.
@@ -843,11 +851,11 @@ def scrape(browser, cfg, warnings, verbose=False):
                     continue
                 posting = qualifying(search, card, job)
                 if not posting and job_id in card_only:
-                    # Not for this search, but its card got in through an earlier one:
-                    # judged by that search's rules now its details are known. If it still
-                    # qualifies there, the fuller posting replaces the card's; if not,
-                    # it goes, since nothing accepts it any more.
-                    posting = qualifying(card_only[job_id], card, job)
+                    # Not for this search, but its card got in through earlier ones: judged
+                    # by those searches' rules now its details are known. If one still
+                    # accepts it, the fuller posting replaces the card's; if none does,
+                    # it goes.
+                    posting = next(filter(None, (qualifying(s, card, job) for s in card_only[job_id])), None)
                     if not posting:
                         jobs.pop(job_id, None)
                         card_only.pop(job_id, None)
