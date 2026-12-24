@@ -608,6 +608,32 @@ class ScrapeTest(unittest.TestCase):
         self.assertIsNone(stopped)  # enriched later, so nothing failed
         self.assertFalse(any("card only" in w for w in warnings))
 
+    def test_a_skip_later_made_good_leaves_no_failure(self):
+        # Elixir skips 1 (needs its description, details fail); Rust takes it from its
+        # card (its title names Rust); Go's refetch enriches it.
+        cfg = dict(self.CFG, search_terms=[], remote_search_terms=["Elixir", "Rust", "Go"])
+        url = {t: sb.search_url(cfg, bs.Search(t, t, bs.SCOPE_REMOTE)) for t in ("Elixir", "Rust", "Go")}
+        browser = FakeBrowser(pages={u: [("1", "Rust Developer", "5h ago")] for u in url.values()},
+                              jobs={"1": self.job("Rust Developer", "<p>Rust</p>")})
+        real_eval = browser.eval
+        attempts = []
+
+        def eval_(js):
+            result = real_eval(js)
+            if "jobDetails" in js:
+                attempts.append(1)
+                if len(attempts) <= 2:
+                    return dict(result, body={"data": {}})
+            return result
+
+        browser.eval = eval_
+        warnings = []
+        with mock.patch.object(sb, "within_window", lambda posted, hours: True):
+            jobs, _, stopped = sb.scrape(browser, cfg, warnings)
+        self.assertEqual([j["external_id"] for j in jobs], ["seek-1"])
+        self.assertIsNone(stopped)
+        self.assertFalse(any("skipped" in w for w in warnings))
+
     def test_a_local_listing_without_details_is_sent_from_its_card(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
         browser = FakeBrowser(pages={local: [("1", "Software Engineer")]}, jobs={"1": None}, body={"data": {}})

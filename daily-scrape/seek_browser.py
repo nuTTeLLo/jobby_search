@@ -738,6 +738,9 @@ def scrape(browser, cfg, warnings, verbose=False):
     # Why each card-only listing is so, held until the end: a later refetch that
     # resolves the listing (enriched or removed) drops it, so it fails nothing.
     card_only_notes = {}
+    # Niche listings skipped for want of a description, likewise held: a later search
+    # that posts the listing after all makes the note moot.
+    skipped_notes = {}
     _throttle_waited[0] = 0  # this run's share of THROTTLE_WAIT_BUDGET
     failures_in_a_row = 0
     stopped = None
@@ -844,9 +847,8 @@ def scrape(browser, cfg, warnings, verbose=False):
                     if search.scope != bs.SCOPE_LOCAL and not bs.names_term(search.term, title):
                         # It can't go in without its description, so the run counts as
                         # failed: the wrapper's retry may get it.
-                        skipped = "seek %s (%s): details unavailable (%s); skipped" % (job_id, title, job)
-                        warnings.append(skipped)
-                        stopped = skipped if not stopped else "%s; %s" % (stopped, skipped)
+                        skipped_notes.setdefault(
+                            job_id, "seek %s (%s): details unavailable (%s); skipped" % (job_id, title, job))
                         continue
                     posting = card_posting(card)
                     # Recency from the card's own "15h ago" (the posting itself carries
@@ -905,7 +907,8 @@ def scrape(browser, cfg, warnings, verbose=False):
                     jobs[card["id"]] = card_posting(card)
     # Card-only listings still unresolved: each a warning, and the run counts as failed,
     # so the wrapper's retry may get their details.
-    for note in card_only_notes.values():
+    notes = list(card_only_notes.values()) + [n for i, n in skipped_notes.items() if i not in jobs]
+    for note in notes:
         warnings.append(note)
         stopped = note if not stopped else "%s; %s" % (stopped, note)
     ordered = sorted(jobs.values(), key=lambda j: (j["company_name"].lower(), j["job_title"].lower()))
