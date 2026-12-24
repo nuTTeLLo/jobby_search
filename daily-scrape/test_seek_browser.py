@@ -488,6 +488,25 @@ class ScrapeTest(unittest.TestCase):
                 sb.fetch_job_with_retry(mock.Mock(eval=lambda js: next(replies)), "1")
         self.assertEqual(waits, [120, 120, 60, sb.DETAILS_RETRY_SECONDS])  # 300s budget, then the short wait
 
+    def test_a_tab_moved_off_the_search_halts_before_any_details_request(self):
+        browser = mock.Mock(eval=lambda js: {"host": "au.seek.com", "moved": "https://au.seek.com/chef-jobs"})
+        with self.assertRaises(sb.BrowserError) as caught:
+            sb.fetch_job_with_retry(browser, "1", "/software-engineer-jobs/in-Melbourne-VIC")
+        self.assertTrue(caught.exception.halt)
+        self.assertLess(sb.DETAILS_JS.index("expectedPath &&"), sb.DETAILS_JS.index("fetch("))
+
+    def test_a_challenge_on_details_halts_without_a_retry(self):
+        calls = []
+
+        def eval_(js):
+            calls.append(js)
+            return {"status": 403, "host": "au.seek.com", "replyHost": "au.seek.com", "cfMitigated": "challenge"}
+
+        with self.assertRaises(sb.BrowserError) as caught, mock.patch.object(sb.time, "sleep"):
+            sb.fetch_job_with_retry(mock.Mock(eval=eval_), "1")
+        self.assertTrue(caught.exception.halt)
+        self.assertEqual(len(calls), 1)
+
     def test_a_details_reply_from_off_seek_is_unavailable(self):
         browser = mock.Mock(eval=lambda js: {"status": 200, "host": "au.seek.com", "replyHost": "evil.example",
                                              "body": {"data": {"jobDetails": {"job": self.job("x")}}}})
@@ -608,7 +627,7 @@ class ScrapeTest(unittest.TestCase):
             self.assertIn("without", sb.job_shape_problem(dict(full, **{empty: {}})))
 
     def test_details_are_not_requested_off_seek(self):
-        js = sb.DETAILS_JS % (json.dumps(list(sb.SEEK_HOSTS)), json.dumps("1"), json.dumps("q"))
+        js = sb.DETAILS_JS % (json.dumps(list(sb.SEEK_HOSTS)), json.dumps(None), json.dumps("1"), json.dumps("q"))
         self.assertLess(js.index("location.hostname"), js.index("fetch("))
 
     def test_graphql_title_is_filtered_too(self):

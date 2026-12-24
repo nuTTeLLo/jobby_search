@@ -83,6 +83,10 @@ READ_PAGE_JS = """(() => JSON.stringify({
 # Runs in a Seek page: the same GraphQL call Seek's own job page makes.
 DETAILS_JS = """(async () => {
   if (!%s.includes(location.hostname)) return JSON.stringify({host: location.hostname});
+  // Still on the search being read? Checked here, before any request is sent.
+  const expectedPath = %s;
+  if (expectedPath && location.pathname.replace(/\/$/, '') !== expectedPath)
+    return JSON.stringify({host: location.hostname, moved: location.href});
   let r;
   try {
     r = await fetch('/graphql', {
@@ -98,6 +102,7 @@ DETAILS_JS = """(async () => {
   try { body = await r.json(); } catch (e) {}
   return JSON.stringify({status: r.status, host: location.hostname, body,
                          replyHost: r.url ? new URL(r.url).hostname : location.hostname,
+                         cfMitigated: r.headers.get('cf-mitigated'),
                          retryAfter: r.headers.get('Retry-After')});
 })()"""
 
@@ -448,15 +453,20 @@ def read_search(browser, cfg, search, warnings):
     return cards
 
 
-def fetch_job(browser, job_id):
+def fetch_job(browser, job_id, expected_path=None):
     """jobDetails for one posting, or None only when Seek says it has been taken
     down (an explicit null job, with no errors).
 
     A reply from off Seek raises BrowserError. Anything else unusable (a non-200,
     GraphQL errors, an unreadable or incomplete body) raises DetailsUnavailable."""
-    result = browser.eval(DETAILS_JS % (json.dumps(list(SEEK_HOSTS)), json.dumps(job_id), json.dumps(DETAILS_QUERY)))
+    result = browser.eval(DETAILS_JS % (json.dumps(list(SEEK_HOSTS)), json.dumps(expected_path),
+                                        json.dumps(job_id), json.dumps(DETAILS_QUERY)))
     if not on_seek(result.get("host") or ""):
         raise BrowserError("jobDetails ran on %s, not Seek" % (result.get("host") or "no page"))
+    if result.get("moved"):
+        raise halting("the tab moved to %s during the details; is another run using it?" % result["moved"], ())
+    if (result.get("cfMitigated") or "").lower() == "challenge":
+        raise halting("Seek answered jobDetails with a Cloudflare challenge; not answering it", ())
     # fetch follows redirects, so where the reply came from is checked too, not only
     # the page that asked.
     if result.get("replyHost") is not None and not on_seek(result["replyHost"]):
@@ -591,12 +601,12 @@ THROTTLE_WAIT_BUDGET = 300
 _throttle_waited = [0]
 
 
-def fetch_job_with_retry(browser, job_id):
+def fetch_job_with_retry(browser, job_id, expected_path=None):
     """fetch_job, asked once more after a short wait when the reply is unusable: a
     posting sent from its card alone is scored on less, so a passing glitch should
     not decide that."""
     try:
-        return fetch_job(browser, job_id)
+        return fetch_job(browser, job_id, expected_path)
     except DetailsUnavailable as exc:
         # A 429 waits as long as Seek asked (capped); anything else, a moment.
         wait = DETAILS_RETRY_SECONDS
@@ -605,7 +615,7 @@ def fetch_job_with_retry(browser, job_id):
             wait = min(exc.retry_after, THROTTLE_WAIT_CAP, left) if left else DETAILS_RETRY_SECONDS
             _throttle_waited[0] += wait if left else 0
         time.sleep(wait)
-        return fetch_job(browser, job_id)
+        return fetch_job(browser, job_id, expected_path)
 
 
 LISTED_RE = re.compile(r"^(\d+)\s*([mhd])\w*\s+ago$", re.I)
@@ -703,6 +713,8 @@ def scrape(browser, cfg, warnings, verbose=False):
                 if not cards:
                     continue
             counts[bs.search_label(search)] = len(cards)
+            # Details are asked from this search's page only (see DETAILS_JS).
+            search_path = urllib.parse.urlsplit(search_url(cfg, search)).path.rstrip("/")
             if verbose:
                 print("  seek '%s' -> %d" % (bs.search_label(search), len(cards)), file=sys.stderr)
             for index, card in enumerate(cards):
@@ -722,7 +734,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                     # Paused, but this one can't go in from its card: ask (with the usual
                     # retry), and a reply means details are back, so the pause ends.
                     try:
-                        details[job_id] = fetch_job_with_retry(browser, job_id)
+                        details[job_id] = fetch_job_with_retry(browser, job_id, search_path)
                         details_paused, failures_in_a_row = False, 0
                     except DetailsUnavailable as exc:
                         details[job_id] = exc
@@ -734,7 +746,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                     details[job_id] = DetailsUnavailable("not asked; details paused")
                 elif job_id not in details:
                     try:
-                        details[job_id] = fetch_job_with_retry(browser, job_id)
+                        details[job_id] = fetch_job_with_retry(browser, job_id, search_path)
                         failures_in_a_row = 0
                     except DetailsUnavailable as exc:
                         failures_in_a_row += 1
