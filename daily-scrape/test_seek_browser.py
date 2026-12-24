@@ -742,6 +742,29 @@ class ScrapeTest(unittest.TestCase):
         jobs, _, _ = sb.scrape(browser, self.CFG, [])
         self.assertEqual([j["external_id"] for j in jobs], ["seek-1"])  # names Elixir; the other needs a description
 
+    def test_recovery_does_not_readmit_a_card_its_details_rejected(self):
+        s1 = bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL)
+        cfg = dict(self.CFG, search_terms=["Software Engineer", "Backend Engineer"], remote_search_terms=[])
+        s2 = bs.Search("Backend Engineer", "Backend Engineer", bs.SCOPE_LOCAL)
+        p1 = sb.search_url(cfg, s1)
+        q1, q2 = sb.search_url(cfg, s2), sb.search_url(cfg, s2, page=2)
+        same = [("7", "Software Engineer", "5h ago")] + [(str(i), "Software Engineer", "5h ago") for i in range(20, 39)]
+        browser = FakeBrowser(pages={p1: [("7", "Software Engineer", "5h ago")], q1: same},
+                              jobs=dict({"7": self.job("Software Engineer Intern")},
+                                        **{str(i): self.job("Software Engineer") for i in range(20, 39)}))
+        real_eval = browser.eval
+
+        def eval_(js):
+            result = real_eval(js)
+            if "jobDetails" not in js and browser.url == q2:
+                result = dict(result, challenge=True)
+            return result
+
+        browser.eval = eval_
+        jobs, _, stopped = sb.scrape(browser, cfg, [])
+        self.assertIn("challenge", stopped)
+        self.assertNotIn("seek-7", [j["external_id"] for j in jobs])  # its details said Intern
+
     def test_eval_output_that_is_not_json_is_a_browser_error(self):
         with self.assertRaises(sb.BrowserError):
             sb.parse_eval_output("Error: something odd\n")

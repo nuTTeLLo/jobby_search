@@ -795,7 +795,9 @@ def scrape(browser, cfg, warnings, verbose=False):
             # A page failed: its search's earlier cards. A details call failed: the cards
             # of that search not yet dealt with (from the one it was asking about).
             for card in getattr(exc, "cards", None) or pending:
-                removed = card["id"] in details and details[card["id"]] is None
+                # Only cards whose details were never read, or failed: a removed one, or one
+                # whose details were read and then rejected (its own title, say), stays out.
+                removed = card["id"] in details and not isinstance(details[card["id"]], DetailsUnavailable)
                 # The same rule as the card-only fallback above: a local card, or a niche
                 # one whose title names the term.
                 qualifies = (current_search.scope == bs.SCOPE_LOCAL
