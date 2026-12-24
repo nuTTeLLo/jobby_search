@@ -194,6 +194,9 @@ class OpenTest(unittest.TestCase):
         self.assertTrue(sb.same_page("https://au.seek.com/elixir-jobs/remote?page=2&daterange=2&x=1", url))
         self.assertFalse(sb.same_page("https://au.seek.com/elixir-jobs/remote?daterange=2", url))
         self.assertFalse(sb.same_page("https://example.com/elixir-jobs/remote?daterange=2&page=2", url))
+        first = "https://www.seek.com.au/elixir-jobs/remote?daterange=2"
+        self.assertFalse(sb.same_page("https://au.seek.com/elixir-jobs/remote?daterange=2&page=2", first))
+        self.assertTrue(sb.same_page("https://au.seek.com/elixir-jobs/remote?daterange=2&page=1", first))
 
     def test_too_many_tabs_is_a_warning(self):
         browser = sb.Browser("k")
@@ -427,6 +430,38 @@ class ScrapeTest(unittest.TestCase):
         browser = FakeBrowser(pages={local: [("1", "Software Engineer", "9d ago")]}, jobs={"1": old})
         jobs, _, _ = sb.scrape(browser, self.CFG, [])
         self.assertEqual(jobs, [])
+
+    def test_a_throttled_details_request_waits_as_asked(self):
+        job = self.job("x")
+        replies = iter([{"status": 429, "host": "au.seek.com", "body": None, "retryAfter": "60"},
+                        {"status": 200, "host": "au.seek.com", "body": {"data": {"jobDetails": {"job": job}}}}])
+        waits = []
+        with mock.patch.object(sb.time, "sleep", waits.append):
+            self.assertEqual(sb.fetch_job_with_retry(mock.Mock(eval=lambda js: next(replies)), "1"), job)
+        self.assertEqual(waits, [60])
+        for header, expected in (("900", 120), (None, 30)):
+            replies = iter([{"status": 429, "host": "au.seek.com", "body": None, "retryAfter": header},
+                            {"status": 200, "host": "au.seek.com", "body": {"data": {"jobDetails": {"job": job}}}}])
+            waits = []
+            with mock.patch.object(sb.time, "sleep", waits.append):
+                sb.fetch_job_with_retry(mock.Mock(eval=lambda js: next(replies)), "1")
+            self.assertEqual(waits, [expected])
+
+    def test_a_browser_failure_on_a_details_call_keeps_the_pending_cards(self):
+        local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        browser = FakeBrowser(pages={local: [("1", "Software Engineer", "5h ago"), ("2", "Software Engineer", "5h ago")]},
+                              jobs={"1": self.job("Software Engineer"), "2": self.job("Software Engineer")})
+        real_eval = browser.eval
+
+        def eval_(js):
+            if "jobDetails" in js:
+                raise sb.BrowserError("details command timed out")
+            return real_eval(js)
+
+        browser.eval = eval_
+        jobs, _, stopped = sb.scrape(browser, self.CFG, [])
+        self.assertIn("timed out", stopped)
+        self.assertEqual(sorted(j["external_id"] for j in jobs), ["seek-1", "seek-2"])
 
     def test_a_transient_details_failure_is_asked_again(self):
         job = self.job("x")

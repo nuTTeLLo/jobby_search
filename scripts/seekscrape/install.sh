@@ -78,35 +78,20 @@ rm -f "$app/seek_browser.py" "$app/board_scrape.py" "$app/config.json"
 rm -rf "$app/__pycache__" "$app/next"
 ls -1d "$app"/releases/*/ | sort | sed '$d' | sed '$d' | while read -r old; do rm -rf "$old"; done
 
-cat > "$plist.new" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>$label</string>
-	<key>ProgramArguments</key>
-	<array>
-		<string>$HOME/.local/bin/jobsearch-seekscrape</string>
-	</array>
-	<key>RunAtLoad</key>
-	<false/>
-	<key>StandardErrorPath</key>
-	<string>$logs/seek_scrape.err.log</string>
-	<key>StandardOutPath</key>
-	<string>$logs/seek_scrape.out.log</string>
-	<key>StartCalendarInterval</key>
-	<dict>
-		<key>Hour</key>
-		<integer>9</integer>
-		<key>Minute</key>
-		<integer>15</integer>
-	</dict>
-	<key>WorkingDirectory</key>
-	<string>$HOME</string>
-</dict>
-</plist>
-PLIST
+# plistlib writes it, so a path with &, < or > in it is escaped, not broken XML.
+LABEL="$label" WRAPPER="$HOME/.local/bin/jobsearch-seekscrape" LOGS="$logs" \
+    "$app/venv/bin/python" -I -c '
+import os, plistlib, sys
+plistlib.dump({
+    "Label": os.environ["LABEL"],
+    "ProgramArguments": [os.environ["WRAPPER"]],
+    "RunAtLoad": False,
+    "StandardErrorPath": os.environ["LOGS"] + "/seek_scrape.err.log",
+    "StandardOutPath": os.environ["LOGS"] + "/seek_scrape.out.log",
+    "StartCalendarInterval": {"Hour": 9, "Minute": 15},
+    "WorkingDirectory": os.environ["HOME"],
+}, sys.stdout.buffer)
+' > "$plist.new"
 
 # launchd is only touched when the schedule itself changed: the wrapper it runs was
 # replaced in place above.

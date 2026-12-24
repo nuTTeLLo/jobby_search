@@ -95,7 +95,8 @@ DETAILS_JS = """(async () => {
   }
   let body = null;
   try { body = await r.json(); } catch (e) {}
-  return JSON.stringify({status: r.status, host: location.hostname, body});
+  return JSON.stringify({status: r.status, host: location.hostname, body,
+                         retryAfter: r.headers.get('Retry-After')});
 })()"""
 
 
@@ -114,7 +115,12 @@ class SearchFailed(Exception):
 
 
 class DetailsUnavailable(Exception):
-    """One posting's jobDetails could not be read; that posting is skipped."""
+    """One posting's jobDetails could not be read; that posting is skipped.
+    retry_after is how long Seek asked to wait (a 429), or None."""
+
+    def __init__(self, message, retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 # After this many details failures in a row it is Seek or the browser, not the
@@ -335,8 +341,11 @@ def same_page(href, url):
     have, want = urllib.parse.urlsplit(href), urllib.parse.urlsplit(url)
     if have.hostname not in SEEK_HOSTS or have.path.rstrip("/") != want.path.rstrip("/"):
         return False
-    have_query = urllib.parse.parse_qs(have.query)
-    return all(have_query.get(k) == v for k, v in urllib.parse.parse_qs(want.query).items())
+    have_query, want_query = urllib.parse.parse_qs(have.query), urllib.parse.parse_qs(want.query)
+    # No page means page 1, on either side: a tab left on page 2 is not page 1.
+    if have_query.get("page", ["1"]) != want_query.get("page", ["1"]):
+        return False
+    return all(have_query.get(k) == v for k, v in want_query.items())
 
 
 def parse_eval_output(out):
@@ -423,7 +432,13 @@ def fetch_job(browser, job_id):
     if not on_seek(result.get("host") or ""):
         raise BrowserError("jobDetails ran on %s, not Seek" % (result.get("host") or "no page"))
     if result.get("status") != 200:
-        raise DetailsUnavailable("HTTP %s" % result.get("status"))
+        throttle = None
+        if result.get("status") == 429:
+            try:
+                throttle = int(result.get("retryAfter") or "")
+            except ValueError:
+                throttle = THROTTLE_WAIT_DEFAULT
+        raise DetailsUnavailable("HTTP %s" % result.get("status"), throttle)
     body = result.get("body")
     if not isinstance(body, dict):
         raise DetailsUnavailable("unreadable reply")
@@ -520,6 +535,9 @@ def to_posting(job_id, card, job):
 
 
 DETAILS_RETRY_SECONDS = 5
+# For a 429 on details: Retry-After, capped; or this when Seek gives none.
+THROTTLE_WAIT_DEFAULT = 30
+THROTTLE_WAIT_CAP = 120
 
 
 def fetch_job_with_retry(browser, job_id):
@@ -528,8 +546,10 @@ def fetch_job_with_retry(browser, job_id):
     not decide that."""
     try:
         return fetch_job(browser, job_id)
-    except DetailsUnavailable:
-        time.sleep(DETAILS_RETRY_SECONDS)
+    except DetailsUnavailable as exc:
+        # A 429 waits as long as Seek asked (capped); anything else, a moment.
+        wait = DETAILS_RETRY_SECONDS if exc.retry_after is None else min(exc.retry_after, THROTTLE_WAIT_CAP)
+        time.sleep(wait)
         return fetch_job(browser, job_id)
 
 
@@ -588,10 +608,12 @@ def scrape(browser, cfg, warnings, verbose=False):
     failures_in_a_row = 0
     stopped = None
     current_search = None
+    pending = []
     details_paused = False
     try:
         for search in bs.planned_searches(cfg, "seek"):
             current_search = search
+            pending = []
             try:
                 cards = read_search(browser, cfg, search, warnings)
             except SearchFailed as exc:
@@ -606,7 +628,9 @@ def scrape(browser, cfg, warnings, verbose=False):
             counts[bs.search_label(search)] = len(cards)
             if verbose:
                 print("  seek '%s' -> %d" % (bs.search_label(search), len(cards)), file=sys.stderr)
-            for card in cards:
+            for index, card in enumerate(cards):
+                # What is left of this search, should the browser fail on a details call.
+                pending = cards[index:]
                 job_id, title = card["id"], card["title"]
                 if job_id in jobs or not title or not title_passes(search, title):
                     continue
@@ -688,8 +712,11 @@ def scrape(browser, cfg, warnings, verbose=False):
         # The browser is done for, but a failed later page leaves that search's
         # earlier cards: the local ones go in from their cards, as card-only ones do.
         if current_search is not None:
-            for card in getattr(exc, "cards", []):
-                if (card["id"] not in jobs and current_search.scope == bs.SCOPE_LOCAL
+            # A page failed: its search's earlier cards. A details call failed: the cards
+            # of that search not yet dealt with (from the one it was asking about).
+            for card in getattr(exc, "cards", None) or pending:
+                removed = card["id"] in details and details[card["id"]] is None
+                if (card["id"] not in jobs and not removed and current_search.scope == bs.SCOPE_LOCAL
                         and card["title"] and title_passes(current_search, card["title"])
                         and bs.within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"])):
                     jobs[card["id"]] = card_posting(card)
