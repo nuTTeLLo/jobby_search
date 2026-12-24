@@ -103,7 +103,20 @@ DETAILS_JS = """(async () => {
 
 
 class BrowserError(Exception):
-    """The browser is missing, hung, off Seek, or showed a Cloudflare challenge."""
+    """The browser is missing, hung, off Seek, or showed a Cloudflare challenge.
+
+    cards: what a search's earlier pages gave, when a later page failed. halt: the
+    run must make no more Seek requests (a challenge, an off-Seek page or a moved
+    tab), so those cards go in from their cards alone."""
+
+    cards = ()
+    halt = False
+
+
+def halting(message, cards):
+    exc = BrowserError(message)
+    exc.cards, exc.halt = list(cards), True
+    return exc
 
 
 class SearchFailed(Exception):
@@ -400,12 +413,12 @@ def read_search(browser, cfg, search, warnings):
             exc.cards = list(cards)  # what earlier pages gave, for the caller to keep
             raise
         if not on_seek(result.get("url") or ""):
-            raise BrowserError("the browser is on %s, not Seek; not reading it" % (result.get("url") or "no page"))
+            raise halting("the browser is on %s, not Seek; not reading it" % (result.get("url") or "no page"), cards)
         if not same_page(result.get("url") or "", search_url(cfg, search, page)):
-            raise BrowserError("the tab moved to %s while reading %s; is another run using it?"
-                               % (result.get("url"), search_url(cfg, search, page)))
+            raise halting("the tab moved to %s while reading %s; is another run using it?"
+                          % (result.get("url"), search_url(cfg, search, page)), cards)
         if result.get("challenge"):
-            raise BrowserError("Seek showed a Cloudflare challenge (%s); not answering it" % result.get("title"))
+            raise halting("Seek showed a Cloudflare challenge (%s); not answering it" % result.get("title"), cards)
         status = result.get("status") or 0
         if not 200 <= status < 300:  # 0: no status to confirm the page with
             raise SearchFailed("page %d answered HTTP %s" % (page, status or "(none)"), cards)
@@ -656,8 +669,8 @@ def scrape(browser, cfg, warnings, verbose=False):
             try:
                 cards = read_search(browser, cfg, search, warnings)
             except BrowserError as exc:
-                if not getattr(exc, "cards", None):
-                    raise
+                if not exc.cards or exc.halt:
+                    raise  # nothing to go on with, or no more Seek requests allowed
                 # A later page failed to load; the browser may still answer. The
                 # earlier pages' cards go through as usual (details included), and the
                 # failure then stops the run.

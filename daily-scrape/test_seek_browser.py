@@ -672,6 +672,26 @@ class ScrapeTest(unittest.TestCase):
         self.assertEqual(len(jobs), 19)  # details fetched; the excluded one not re-added from its card
         self.assertTrue(all(j["description"] == "full" for j in jobs))
 
+    def test_a_challenge_on_a_later_page_sends_the_earlier_cards_without_more_requests(self):
+        search = bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL)
+        p1, p2 = sb.search_url(self.CFG, search), sb.search_url(self.CFG, search, page=2)
+        browser = FakeBrowser(pages={p1: [(str(i), "Software Engineer", "5h ago") for i in range(20)]},
+                              jobs={str(i): self.job("Software Engineer") for i in range(20)})
+        real_eval = browser.eval
+
+        def eval_(js):
+            result = real_eval(js)
+            if "jobDetails" not in js and browser.url == p2:
+                result = dict(result, challenge=True)
+            return result
+
+        browser.eval = eval_
+        jobs, _, stopped = sb.scrape(browser, self.CFG, [])
+        self.assertIn("challenge", stopped)
+        self.assertEqual(len(jobs), 20)  # sent from their cards
+        self.assertEqual(browser.fetched, [])  # no details asked after the challenge
+        self.assertTrue(all(j["description"] == "" for j in jobs))
+
     def test_eval_output_that_is_not_json_is_a_browser_error(self):
         with self.assertRaises(sb.BrowserError):
             sb.parse_eval_output("Error: something odd\n")
