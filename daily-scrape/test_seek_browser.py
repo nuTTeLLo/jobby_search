@@ -784,6 +784,30 @@ class ScrapeTest(unittest.TestCase):
         self.assertIn("challenge", stopped)
         self.assertNotIn("seek-7", [j["external_id"] for j in jobs])  # its details said Intern
 
+    def test_recovery_judges_cached_details_by_the_current_searchs_term(self):
+        cfg = dict(self.CFG, search_terms=[], remote_search_terms=["Elixir", "Rust"])
+        elixir, rust = bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE), bs.Search("Rust", "Rust", bs.SCOPE_REMOTE)
+        r1, r2 = sb.search_url(cfg, rust), sb.search_url(cfg, rust, page=2)
+        others = [(str(i), "Platform Engineer", "5h ago") for i in range(50, 69)]
+        browser = FakeBrowser(pages={sb.search_url(cfg, elixir): [("9", "Backend Developer", "5h ago")],
+                                     r1: [("9", "Backend Developer", "5h ago")] + others},
+                              jobs=dict({"9": self.job("Backend Developer", "<p>We use Rust</p>")},
+                                        **{c[0]: self.job("Platform Engineer") for c in others}))
+        real_eval = browser.eval
+
+        def eval_(js):
+            result = real_eval(js)
+            if "jobDetails" not in js and browser.url == r2:
+                result = dict(result, challenge=True)
+            return result
+
+        browser.eval = eval_
+        with mock.patch.object(sb, "within_window", lambda posted, hours: True):
+            jobs, _, stopped = sb.scrape(browser, cfg, [])
+        self.assertIn("challenge", stopped)
+        self.assertIn("seek-9", [j["external_id"] for j in jobs])  # rejected for Elixir, names Rust
+        self.assertEqual(browser.fetched, ["9"])  # read once, for Elixir; no request after the challenge
+
     def test_eval_output_that_is_not_json_is_a_browser_error(self):
         with self.assertRaises(sb.BrowserError):
             sb.parse_eval_output("Error: something odd\n")

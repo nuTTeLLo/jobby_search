@@ -682,6 +682,23 @@ def scrape(browser, cfg, warnings, verbose=False):
             return False
         return not (exclude_re and exclude_re.search(title))
 
+    def qualifying(search, card, job):
+        """The posting from a card and its read details, if it qualifies for this
+        search, or None. Used for fresh and cached details alike: a niche
+        description that fails one term can name the next."""
+        posting = to_posting(card["id"], card, job)
+        # Seek's own title can differ from the card's; it is what gets stored.
+        if not title_passes(search, posting["job_title"]):
+            return None
+        if not within_window(posting["posted_date"] or listed_date(card.get("listed"), card.get("seen_at")),
+                             cfg["hours_old"]):
+            return None
+        if search.scope != bs.SCOPE_LOCAL and not bs.matches_niche(
+            search.term, posting["job_title"], niche_role_re, lambda: posting["description"]
+        ):
+            return None
+        return posting
+
     counts, jobs, details = {}, {}, {}
     _throttle_waited[0] = 0  # this run's share of THROTTLE_WAIT_BUDGET
     failures_in_a_row = 0
@@ -783,18 +800,9 @@ def scrape(browser, cfg, warnings, verbose=False):
                         # The run counts as failed, so the wrapper's retry may get its details.
                         stopped = sent if not stopped else "%s; %s" % (stopped, sent)
                     continue
-                posting = to_posting(job_id, card, job)
-                # Seek's own title can differ from the card's; it is what gets stored.
-                if not title_passes(search, posting["job_title"]):
-                    continue
-                if not within_window(posting["posted_date"] or listed_date(card.get("listed"), card.get("seen_at")),
-                                        cfg["hours_old"]):
-                    continue
-                if search.scope != bs.SCOPE_LOCAL and not bs.matches_niche(
-                    search.term, posting["job_title"], niche_role_re, lambda: posting["description"]
-                ):
-                    continue
-                jobs[job_id] = posting
+                posting = qualifying(search, card, job)
+                if posting:
+                    jobs[job_id] = posting
             pending = []
             if deferred is not None:
                 raise deferred
@@ -807,15 +815,23 @@ def scrape(browser, cfg, warnings, verbose=False):
             # A page failed: its search's earlier cards. A details call failed: the cards
             # of that search not yet dealt with (from the one it was asking about).
             for card in getattr(exc, "cards", None) or pending:
-                # Only cards whose details were never read, or failed: a removed one, or one
-                # whose details were read and then rejected (its own title, say), stays out.
-                removed = card["id"] in details and not isinstance(details[card["id"]], DetailsUnavailable)
-                # The same rule as the card-only fallback above: a local card, or a niche
-                # one whose title names the term.
+                if card["id"] in jobs or not card["title"]:
+                    continue
+                cached = details.get(card["id"], DetailsUnavailable("not read"))
+                if cached is None:
+                    continue  # Seek has taken it down
+                if not isinstance(cached, DetailsUnavailable):
+                    # Read for another search: judge them by this one's rules, which
+                    # needs no further Seek request.
+                    posting = qualifying(current_search, card, cached)
+                    if posting:
+                        jobs[card["id"]] = posting
+                    continue
+                # Never read, or failed: the card-only rule, as in the fallback above (a
+                # local card, or a niche one whose title names the term).
                 qualifies = (current_search.scope == bs.SCOPE_LOCAL
-                             or bs.names_term(current_search.term, card["title"] or ""))
-                if (card["id"] not in jobs and not removed and qualifies
-                        and card["title"] and title_passes(current_search, card["title"])
+                             or bs.names_term(current_search.term, card["title"]))
+                if (qualifies and title_passes(current_search, card["title"])
                         and within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"])):
                     jobs[card["id"]] = card_posting(card)
     ordered = sorted(jobs.values(), key=lambda j: (j["company_name"].lower(), j["job_title"].lower()))
