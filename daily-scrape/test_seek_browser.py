@@ -268,6 +268,22 @@ class CommandTimeoutTest(unittest.TestCase):
         self.assertTrue(caught.exception.halt)
 
 
+class OpenHaltTest(unittest.TestCase):
+    def test_a_hung_state_check_halts_open_at_once(self):
+        browser = sb.Browser("k")
+        browser.action = lambda *command: ""
+
+        def eval_(js):
+            raise sb.halting("terminal-browser action --browser did not answer within 60s", ())
+
+        browser.eval = eval_
+        with mock.patch.object(sb.time, "sleep"):
+            with self.assertRaises(sb.BrowserError) as caught:
+                browser.open("https://www.seek.com.au/x-jobs/in-Melbourne-VIC?daterange=2")
+        self.assertTrue(caught.exception.halt)
+        self.assertIn("did not answer", str(caught.exception))
+
+
 class ParsingTest(unittest.TestCase):
     def test_eval_output_is_decoded_twice(self):
         out = 'note\n' + json.dumps(json.dumps({"cards": [{"id": "1"}]})) + '\n'

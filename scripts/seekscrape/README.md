@@ -63,6 +63,9 @@ refresh sends them empty, which came in the same change. So:
 
 - Deploy the backend from that change before installing this job.
 - To roll back only the backend, first stop this job
-  (`launchctl bootout gui/$(id -u)/com.jobbysearch.seekscrape`).
+  (`launchctl bootout gui/$(id -u)/com.jobbysearch.seekscrape`), wait until no run is
+  in progress (`~/.local/share/jobsearch-seekscrape/pins` is empty), and don't start
+  one by hand until the backend is back: an older tracker overwrites a stored date,
+  company and location with the blanks a card-only refresh sends.
 - Before switching the job to another tracker, stop it the same way: a run waiting for
   its retry keeps the tracker it started with.

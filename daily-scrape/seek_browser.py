@@ -347,7 +347,9 @@ class Browser:
             time.sleep(2)
             try:
                 state = self.eval(LOAD_STATE_JS)
-            except BrowserError:
+            except BrowserError as exc:
+                if exc.halt:
+                    raise  # a hung command, not a page still navigating
                 state = {}  # mid-navigation; ask again
             if state.get("ready") == "complete" and same_page(state.get("href") or "", url):
                 break
