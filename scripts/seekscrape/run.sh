@@ -28,6 +28,22 @@ load_settings() {
     [ -r "$settings" ] && . "$settings" || echo "seekscrape: cannot read $settings" >&2
     set +a
 
+    # The retry finishes the first attempt's work: the same tracker, account and secret
+    # source, even if the settings file changed in the meantime. Restored before the
+    # secret is fetched, so the secret matches the tracker; its value is still fetched
+    # afresh, for a rotation or a 1Password failure that has since cleared.
+    if [ -n "${PINNED_TRACKER:-}" ]; then
+        if [ "${TRACKER_URL:-}|${TRACKER_USER_ID:-}|${TRACKER_EMAIL:-}|${OP_ENVIRONMENT:-}" != "$PINNED_TRACKER" ]; then
+            echo "seekscrape: tracker settings changed since the first attempt; the retry keeps the first attempt's" >&2
+        fi
+        IFS='|' read -r TRACKER_URL TRACKER_USER_ID TRACKER_EMAIL OP_ENVIRONMENT <<<"$PINNED_TRACKER"
+        export TRACKER_URL TRACKER_USER_ID TRACKER_EMAIL OP_ENVIRONMENT
+    elif [ -n "${TRACKER_URL:-}" ] && [ -n "${TRACKER_USER_ID:-}" ] && [ -n "${TRACKER_EMAIL:-}" ]; then
+        # Only a complete first read is pinned: blanks from an unreadable file are not,
+        # so a retry after the file is back uses what it now says.
+        PINNED_TRACKER="$TRACKER_URL|$TRACKER_USER_ID|$TRACKER_EMAIL|${OP_ENVIRONMENT:-}"
+    fi
+
     # fnox loads ~/.config/fnox/config.toml (its global config) from any directory.
     # The Environment's variables exist only inside the child; it hands back
     # JWT_SECRET alone.
@@ -47,17 +63,6 @@ load_settings() {
 # past a 1Password or fnox failure that has since cleared.
 scrape() {
     load_settings
-    if [ -n "${PINNED_TRACKER:-}" ]; then
-        # The retry finishes the first attempt's work: same tracker and account, even
-        # if the settings file changed in the meantime (only the secret is reloaded).
-        if [ "${TRACKER_URL:-}|${TRACKER_USER_ID:-}|${TRACKER_EMAIL:-}" != "$PINNED_TRACKER" ]; then
-            echo "seekscrape: tracker settings changed since the first attempt; the retry keeps the first attempt's" >&2
-        fi
-        IFS='|' read -r TRACKER_URL TRACKER_USER_ID TRACKER_EMAIL <<<"$PINNED_TRACKER"
-        export TRACKER_URL TRACKER_USER_ID TRACKER_EMAIL
-    else
-        PINNED_TRACKER="${TRACKER_URL:-}|${TRACKER_USER_ID:-}|${TRACKER_EMAIL:-}"
-    fi
     echo "=== seek scrape $(date '+%Y-%m-%d %H:%M %Z')${1:+ ($1)}"
     shift
     [ -d "$code" ] && touch "$code"

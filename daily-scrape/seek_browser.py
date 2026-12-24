@@ -83,9 +83,10 @@ READ_PAGE_JS = """(() => JSON.stringify({
 # Runs in a Seek page: the same GraphQL call Seek's own job page makes.
 DETAILS_JS = """(async () => {
   if (!%s.includes(location.hostname)) return JSON.stringify({host: location.hostname});
-  // Still on the search being read? Checked here, before any request is sent.
-  const expectedPath = %s;
-  if (expectedPath && location.pathname.replace(/\/$/, '') !== expectedPath)
+  // Still on the search page being read? Checked here, before any request is sent.
+  const expected = %s;  // {path, page}, or null
+  if (expected && (location.pathname.replace(/\/$/, '') !== expected.path
+                   || (new URLSearchParams(location.search).get('page') || '1') !== expected.page))
     return JSON.stringify({host: location.hostname, moved: location.href});
   // Nor is anything sent from a Cloudflare challenge page (the same markers as READ_PAGE_JS).
   if (/Attention Required|Just a moment/.test(document.title)
@@ -329,6 +330,8 @@ class Browser:
     def action(self, *command):
         return run_command(["terminal-browser", "action", "--browser", self.key, "--", *command])
 
+    url = None  # the page last loaded, which details are then asked from
+
     def open(self, url):
         """Load url in the current tab, and wait until it has.
 
@@ -353,6 +356,7 @@ class Browser:
                     raise halting(message + "; the tab is on another page", ())
                 raise BrowserError(message)
         time.sleep(PAGE_SETTLE_SECONDS)
+        self.url = url
 
     def eval(self, js):
         return parse_eval_output(self.action("eval", js))
@@ -457,13 +461,22 @@ def read_search(browser, cfg, search, warnings):
     return cards
 
 
+def expected_page_of(url):
+    """{path, page} of a search page URL, for DETAILS_JS's check, or None."""
+    if not url:
+        return None
+    parts = urllib.parse.urlsplit(url)
+    page = urllib.parse.parse_qs(parts.query).get("page", ["1"])[0]
+    return {"path": parts.path.rstrip("/"), "page": page}
+
+
 def fetch_job(browser, job_id, expected_path=None):
     """jobDetails for one posting, or None only when Seek says it has been taken
     down (an explicit null job, with no errors).
 
     A reply from off Seek raises BrowserError. Anything else unusable (a non-200,
     GraphQL errors, an unreadable or incomplete body) raises DetailsUnavailable."""
-    result = browser.eval(DETAILS_JS % (json.dumps(list(SEEK_HOSTS)), json.dumps(expected_path),
+    result = browser.eval(DETAILS_JS % (json.dumps(list(SEEK_HOSTS)), json.dumps(expected_page_of(expected_path)),
                                         json.dumps(job_id), json.dumps(DETAILS_QUERY)))
     if not on_seek(result.get("host") or ""):
         raise BrowserError("jobDetails ran on %s, not Seek" % (result.get("host") or "no page"))
@@ -736,8 +749,8 @@ def scrape(browser, cfg, warnings, verbose=False):
                 if not cards:
                     continue
             counts[bs.search_label(search)] = len(cards)
-            # Details are asked from this search's page only (see DETAILS_JS).
-            search_path = urllib.parse.urlsplit(search_url(cfg, search)).path.rstrip("/")
+            # Details are asked only from the search page last read (see DETAILS_JS).
+            search_path = getattr(browser, "url", None) or search_url(cfg, search)
             if verbose:
                 print("  seek '%s' -> %d" % (bs.search_label(search), len(cards)), file=sys.stderr)
             for index, card in enumerate(cards):

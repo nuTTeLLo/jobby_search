@@ -288,7 +288,7 @@ class FakeBrowser:
 
     def eval(self, js):
         if "jobDetails" in js:
-            job_id = next(i for i in self.jobs if json.dumps(i) in js)
+            job_id = next(i for i in self.jobs if "jobId: %s" % json.dumps(i) in js)
             self.fetched.append(job_id)
             body = self.body or {"data": {"jobDetails": {"job": self.jobs[job_id]}}}
             return {"status": 200, "host": self.host, "body": body}
@@ -521,14 +521,20 @@ class ScrapeTest(unittest.TestCase):
     def test_a_tab_moved_off_the_search_halts_before_any_details_request(self):
         browser = mock.Mock(eval=lambda js: {"host": "au.seek.com", "moved": "https://au.seek.com/chef-jobs"})
         with self.assertRaises(sb.BrowserError) as caught:
-            sb.fetch_job_with_retry(browser, "1", "/software-engineer-jobs/in-Melbourne-VIC")
+            sb.fetch_job_with_retry(browser, "1", "https://www.seek.com.au/software-engineer-jobs/in-Melbourne-VIC")
         self.assertTrue(caught.exception.halt)
-        self.assertLess(sb.DETAILS_JS.index("expectedPath &&"), sb.DETAILS_JS.index("fetch("))
+        self.assertLess(sb.DETAILS_JS.index("expected &&"), sb.DETAILS_JS.index("fetch("))
+
+    def test_details_are_checked_against_the_page_number_last_read(self):
+        self.assertEqual(sb.expected_page_of("https://www.seek.com.au/x-jobs/in-Melbourne-VIC?daterange=2&page=2"),
+                         {"path": "/x-jobs/in-Melbourne-VIC", "page": "2"})
+        self.assertEqual(sb.expected_page_of("https://www.seek.com.au/x-jobs?daterange=2")["page"], "1")
+        self.assertIn("get('page') || '1'", sb.DETAILS_JS)
 
     def test_a_challenge_page_sends_no_details_request(self):
         browser = mock.Mock(eval=lambda js: {"host": "au.seek.com", "pageChallenge": "Just a moment..."})
         with self.assertRaises(sb.BrowserError) as caught:
-            sb.fetch_job_with_retry(browser, "1", "/x-jobs")
+            sb.fetch_job_with_retry(browser, "1", "https://www.seek.com.au/x-jobs")
         self.assertTrue(caught.exception.halt)
         self.assertLess(sb.DETAILS_JS.index("challenges.cloudflare.com"), sb.DETAILS_JS.index("fetch("))
 
