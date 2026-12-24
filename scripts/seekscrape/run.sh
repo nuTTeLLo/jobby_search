@@ -86,11 +86,15 @@ RETRY_AFTER_SECONDS="${SEEK_RETRY_AFTER_SECONDS:-900}"
 # if it went.
 pin="$app/pins/$$"
 mkdir -p "$app/pins" 2>/dev/null && trap 'rm -f "$pin"' EXIT
+pinned=""
 for _ in 1 2 3; do
     code="${SEEK_CODE:-$(readlink "$app/current" || echo "$app")}"
-    printf '%s\n' "$code" > "$pin" 2>/dev/null || true
+    { printf '%s\n' "$code" > "$pin"; } 2>/dev/null && pinned=1 || pinned=""
     [ -d "$code" ] && break
 done
+# Without its pin a run is invisible to the README's rollback steps: the scrape then
+# refuses live work, and says so on Telegram.
+[ -n "$pinned" ] || export SEEK_PIN_FAILED=1
 scrape "" "$@"
 status=$?
 case " $* " in *" --dry-run "* | *" --check "*) exit "$status" ;; esac

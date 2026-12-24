@@ -449,9 +449,11 @@ def read_search(browser, cfg, search, warnings):
         status = result.get("status") or 0
         if not 200 <= status < 300:  # 0: no status to confirm the page with
             raise SearchFailed("page %d answered HTTP %s" % (page, status or "(none)"), cards)
-        if page == 1 and not result.get("cards") and not result.get("zeroResults"):
-            raise SearchFailed("no job cards and no no-results notice; Seek may be throttling or "
-                               "its page has changed")
+        # On any page: Seek shows its no-results notice on an empty page, the last one
+        # included, so no cards without it means the page can't be trusted.
+        if not result.get("cards") and not result.get("zeroResults"):
+            raise SearchFailed("page %d had no job cards and no no-results notice; Seek may be throttling "
+                               "or its page has changed" % page, cards)
         # Seek's job ids are digits; anything else is not a card to trust with a
         # GraphQL call, an ingest id or a tracker URL.
         new = [c for c in result.get("cards", [])
@@ -730,7 +732,9 @@ def scrape(browser, cfg, warnings, verbose=False):
     counts, jobs, details = {}, {}, {}
     # Sent from their card alone so far: a later search may still get their details
     # (one more try each), and its fuller posting then replaces the card's.
-    card_only, refetched = {}, set()  # card_only: id -> every search that accepted its card
+    # card_only: id -> [(search, card)], every search that accepted the listing by its
+    # card, with the card it saw (its title is what that search's rules judge).
+    card_only, refetched = {}, set()
     _throttle_waited[0] = 0  # this run's share of THROTTLE_WAIT_BUDGET
     failures_in_a_row = 0
     stopped = None
@@ -825,8 +829,8 @@ def scrape(browser, cfg, warnings, verbose=False):
                     # a later refetch is judged by every search that let it in.
                     if ((search.scope == bs.SCOPE_LOCAL or bs.names_term(search.term, title))
                             and within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"])
-                            and search not in card_only[job_id]):
-                        card_only[job_id].append(search)
+                            and search not in [s for s, _ in card_only[job_id]]):
+                        card_only[job_id].append((search, card))
                     continue
                 if isinstance(job, DetailsUnavailable):
                     # A local listing, or a niche one whose title names the term,
@@ -845,7 +849,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                     # no date): a blank one would pass within_window unchecked.
                     if within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"]):
                         jobs[job_id] = posting
-                        card_only[job_id] = [search]
+                        card_only[job_id] = [(search, card)]
                         sent = "seek %s (%s): details unavailable (%s); sent from its card only" % (job_id, title, job)
                         warnings.append(sent)
                         # The run counts as failed, so the wrapper's retry may get its details.
@@ -857,7 +861,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                     # by those searches' rules now its details are known. If one still
                     # accepts it, the fuller posting replaces the card's; if none does,
                     # it goes.
-                    posting = next(filter(None, (qualifying(s, card, job) for s in card_only[job_id])), None)
+                    posting = next(filter(None, (qualifying(s, c, job) for s, c in card_only[job_id])), None)
                     if not posting:
                         jobs.pop(job_id, None)
                         card_only.pop(job_id, None)
@@ -1001,6 +1005,11 @@ def main():
                     % ", ".join(missing))
     if args.check:
         return check_tracker(cfg)
+    # A run that couldn't record its pin is invisible to the rollback and tracker-switch
+    # steps (the README's "pins is empty"), so it does no live work.
+    if os.environ.get("SEEK_PIN_FAILED") and not args.dry_run:
+        return fail("could not record this run's pin in ~/.local/share/jobsearch-seekscrape/pins; "
+                    "not running live")
 
     # One run at a time: two would share, and fight over, the browser's tab.
     lock_path = os.path.join(os.path.expanduser("~/.local/state"), "jobsearch-seekscrape.lock")

@@ -557,6 +557,31 @@ class ScrapeTest(unittest.TestCase):
         self.assertEqual(calls.get("1"), 3)  # two failures, then the Go search's refetch
         self.assertEqual([j["description"] for j in one], ["Rust shop"])  # kept through Rust, enriched
 
+    def test_a_refetch_is_judged_with_the_card_each_search_saw(self):
+        cfg = dict(self.CFG, search_terms=["Software Engineer"], remote_search_terms=["Elixir"])
+        local = sb.search_url(cfg, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        remote = sb.search_url(cfg, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
+        no_title = dict(self.job("x", "<p>Go only</p>"), title=None)  # details without a title
+        browser = FakeBrowser(pages={local: [("1", "Software Engineer", "5h ago")],
+                                     remote: [("1", "Backend Developer", "5h ago")]}, jobs={"1": no_title})
+        real_eval = browser.eval
+        attempts = []
+
+        def eval_(js):
+            result = real_eval(js)
+            if "jobDetails" in js:
+                attempts.append(1)
+                if len(attempts) <= 2:
+                    return dict(result, body={"data": {}})
+            return result
+
+        browser.eval = eval_
+        with mock.patch.object(sb, "within_window", lambda posted, hours: True):
+            jobs, _, _ = sb.scrape(browser, cfg, [])
+        # Elixir rejects it (no Elixir anywhere); the local search, with its own card's
+        # title, still accepts it, so the enriched posting replaces the card's.
+        self.assertEqual([(j["job_title"], j["description"]) for j in jobs], [("Software Engineer", "Go only")])
+
     def test_a_local_listing_without_details_is_sent_from_its_card(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
         browser = FakeBrowser(pages={local: [("1", "Software Engineer")]}, jobs={"1": None}, body={"data": {}})
@@ -1000,6 +1025,27 @@ class ScrapeTest(unittest.TestCase):
     def test_eval_output_that_is_not_json_is_a_browser_error(self):
         with self.assertRaises(sb.BrowserError):
             sb.parse_eval_output("Error: something odd\n")
+
+    def test_an_unexplained_empty_later_page_fails_the_search_and_keeps_the_cards(self):
+        search = bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL)
+        p1, p2 = sb.search_url(self.CFG, search), sb.search_url(self.CFG, search, page=2)
+        browser = FakeBrowser(pages={p1: [(str(i), "Software Engineer") for i in range(20)], p2: []}, jobs={})
+        real_eval = browser.eval
+        browser.eval = lambda js: dict(real_eval(js), zeroResults=False) if browser.url == p2 else real_eval(js)
+        with self.assertRaises(sb.SearchFailed) as caught:
+            sb.read_search(browser, self.CFG, search, [])
+        self.assertEqual(len(caught.exception.cards), 20)
+        browser.eval = real_eval  # with Seek's no-results notice, an empty last page is fine
+        self.assertEqual(len(sb.read_search(browser, self.CFG, search, [])), 20)
+
+    def test_without_its_pin_a_live_run_does_nothing(self):
+        env = {"TRACKER_URL": "https://t", "TRACKER_USER_ID": "u", "TRACKER_EMAIL": "e", "JWT_SECRET": "s",
+               "SEEK_PIN_FAILED": "1"}
+        with mock.patch.dict(sb.os.environ, env), mock.patch.object(sb.sys, "argv", ["seek_browser.py"]), \
+                mock.patch.object(bs, "send_telegram") as send, mock.patch.object(sb, "ensure_browser") as start:
+            self.assertEqual(sb.main(), 1)
+        start.assert_not_called()
+        self.assertIn("pin", send.call_args[0][1])
 
     def test_an_error_status_fails_the_search(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
