@@ -735,6 +735,9 @@ def scrape(browser, cfg, warnings, verbose=False):
     # card_only: id -> [(search, card)], every search that accepted the listing by its
     # card, with the card it saw (its title is what that search's rules judge).
     card_only, refetched = {}, set()
+    # Why each card-only listing is so, held until the end: a later refetch that
+    # resolves the listing (enriched or removed) drops it, so it fails nothing.
+    card_only_notes = {}
     _throttle_waited[0] = 0  # this run's share of THROTTLE_WAIT_BUDGET
     failures_in_a_row = 0
     stopped = None
@@ -823,6 +826,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                     if job_id in card_only:  # its details now say Seek has taken it down
                         jobs.pop(job_id, None)
                         card_only.pop(job_id, None)
+                        card_only_notes.pop(job_id, None)
                     continue
                 if isinstance(job, DetailsUnavailable) and job_id in card_only:
                     # Already sent from its card; this search accepting it too is noted, so
@@ -850,10 +854,8 @@ def scrape(browser, cfg, warnings, verbose=False):
                     if within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"]):
                         jobs[job_id] = posting
                         card_only[job_id] = [(search, card)]
-                        sent = "seek %s (%s): details unavailable (%s); sent from its card only" % (job_id, title, job)
-                        warnings.append(sent)
-                        # The run counts as failed, so the wrapper's retry may get its details.
-                        stopped = sent if not stopped else "%s; %s" % (stopped, sent)
+                        card_only_notes[job_id] = (
+                            "seek %s (%s): details unavailable (%s); sent from its card only" % (job_id, title, job))
                     continue
                 posting = qualifying(search, card, job)
                 if not posting and job_id in card_only:
@@ -865,9 +867,11 @@ def scrape(browser, cfg, warnings, verbose=False):
                     if not posting:
                         jobs.pop(job_id, None)
                         card_only.pop(job_id, None)
+                        card_only_notes.pop(job_id, None)
                 if posting:
                     jobs[job_id] = posting
                     card_only.pop(job_id, None)
+                    card_only_notes.pop(job_id, None)
             pending = []
             if deferred is not None:
                 raise deferred
@@ -899,6 +903,11 @@ def scrape(browser, cfg, warnings, verbose=False):
                 if (qualifies and title_passes(current_search, card["title"])
                         and within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"])):
                     jobs[card["id"]] = card_posting(card)
+    # Card-only listings still unresolved: each a warning, and the run counts as failed,
+    # so the wrapper's retry may get their details.
+    for note in card_only_notes.values():
+        warnings.append(note)
+        stopped = note if not stopped else "%s; %s" % (stopped, note)
     ordered = sorted(jobs.values(), key=lambda j: (j["company_name"].lower(), j["job_title"].lower()))
     return ordered, counts, stopped
 

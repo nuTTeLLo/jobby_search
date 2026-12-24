@@ -582,6 +582,32 @@ class ScrapeTest(unittest.TestCase):
         # title, still accepts it, so the enriched posting replaces the card's.
         self.assertEqual([(j["job_title"], j["description"]) for j in jobs], [("Software Engineer", "Go only")])
 
+    def test_a_resolved_card_only_listing_leaves_no_failure(self):
+        cfg = dict(self.CFG, search_terms=["Software Engineer"], remote_search_terms=["Elixir"])
+        local = sb.search_url(cfg, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        remote = sb.search_url(cfg, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
+        browser = FakeBrowser(pages={local: [("1", "Software Engineer", "5h ago")],
+                                     remote: [("1", "Software Engineer", "5h ago")]},
+                              jobs={"1": self.job("Software Engineer", "<p>Elixir</p>")})
+        real_eval = browser.eval
+        attempts = []
+
+        def eval_(js):
+            result = real_eval(js)
+            if "jobDetails" in js:
+                attempts.append(1)
+                if len(attempts) <= 2:
+                    return dict(result, body={"data": {}})
+            return result
+
+        browser.eval = eval_
+        warnings = []
+        with mock.patch.object(sb, "within_window", lambda posted, hours: True):
+            jobs, _, stopped = sb.scrape(browser, cfg, warnings)
+        self.assertEqual(jobs[0]["description"], "Elixir")
+        self.assertIsNone(stopped)  # enriched later, so nothing failed
+        self.assertFalse(any("card only" in w for w in warnings))
+
     def test_a_local_listing_without_details_is_sent_from_its_card(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
         browser = FakeBrowser(pages={local: [("1", "Software Engineer")]}, jobs={"1": None}, body={"data": {}})
