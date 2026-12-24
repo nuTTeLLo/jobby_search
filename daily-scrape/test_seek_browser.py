@@ -604,6 +604,8 @@ class ScrapeTest(unittest.TestCase):
                 "location": {"label": None}, "listedAt": None}
         self.assertIsNone(sb.job_shape_problem(full))
         self.assertIn("reply without", sb.job_shape_problem({}))
+        for empty in ("advertiser", "location", "listedAt"):
+            self.assertIn("without", sb.job_shape_problem(dict(full, **{empty: {}})))
 
     def test_details_are_not_requested_off_seek(self):
         js = sb.DETAILS_JS % (json.dumps(list(sb.SEEK_HOSTS)), json.dumps("1"), json.dumps("q"))
@@ -724,6 +726,21 @@ class ScrapeTest(unittest.TestCase):
         self.assertEqual(len(jobs), 20)  # sent from their cards
         self.assertEqual(browser.fetched, [])  # no details asked after the challenge
         self.assertTrue(all(j["description"] == "" for j in jobs))
+
+    def test_a_browser_failure_keeps_niche_cards_that_name_the_term(self):
+        remote = sb.search_url(self.CFG, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
+        browser = FakeBrowser(pages={remote: [("1", "Elixir Developer", "5h ago"), ("2", "Backend Developer", "5h ago")]},
+                              jobs={"1": self.job("Elixir Developer"), "2": self.job("Backend Developer")})
+        real_eval = browser.eval
+
+        def eval_(js):
+            if "jobDetails" in js:
+                raise sb.BrowserError("details command timed out")
+            return real_eval(js)
+
+        browser.eval = eval_
+        jobs, _, _ = sb.scrape(browser, self.CFG, [])
+        self.assertEqual([j["external_id"] for j in jobs], ["seek-1"])  # names Elixir; the other needs a description
 
     def test_eval_output_that_is_not_json_is_a_browser_error(self):
         with self.assertRaises(sb.BrowserError):

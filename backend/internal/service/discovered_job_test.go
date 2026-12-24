@@ -142,3 +142,20 @@ func TestRefreshedAppliedBeforeFollowsTheCompanyThatStays(t *testing.T) {
 		t.Error("a new company should be checked as sent")
 	}
 }
+
+func TestARepeatedPostingInOneBatchSeesTheCompanyJustStored(t *testing.T) {
+	applied := map[string]bool{normalizeCompany("Acme"): true}
+	prev := domain.DiscoveredJob{CompanyName: "Acme"}
+	// First entry moves the posting to Globex; the second sends no company.
+	first := domain.DiscoveredJobInput{CompanyName: "Globex"}
+	if refreshedAppliedBefore(applied, first, prev) {
+		t.Fatal("Globex has no application")
+	}
+	prev = afterRefresh(prev, first)
+	if refreshedAppliedBefore(applied, domain.DiscoveredJobInput{}, prev) {
+		t.Error("the second entry keeps Globex, so the flag should stay false, not follow the old Acme")
+	}
+	if afterRefresh(prev, domain.DiscoveredJobInput{}).CompanyName != "Globex" {
+		t.Error("an empty company should keep the one stored")
+	}
+}

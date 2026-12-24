@@ -506,6 +506,8 @@ def job_shape_problem(job):
             continue
         if not isinstance(value, dict):
             return "%s is %s" % (field, type(value).__name__)
+        if inner not in value:
+            return "%s without %s" % (field, inner)
         if value.get(inner) is not None and not isinstance(value[inner], str):
             return "%s.%s is %s" % (field, inner, type(value[inner]).__name__)
     return None
@@ -794,7 +796,11 @@ def scrape(browser, cfg, warnings, verbose=False):
             # of that search not yet dealt with (from the one it was asking about).
             for card in getattr(exc, "cards", None) or pending:
                 removed = card["id"] in details and details[card["id"]] is None
-                if (card["id"] not in jobs and not removed and current_search.scope == bs.SCOPE_LOCAL
+                # The same rule as the card-only fallback above: a local card, or a niche
+                # one whose title names the term.
+                qualifies = (current_search.scope == bs.SCOPE_LOCAL
+                             or bs.names_term(current_search.term, card["title"] or ""))
+                if (card["id"] not in jobs and not removed and qualifies
                         and card["title"] and title_passes(current_search, card["title"])
                         and within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"])):
                     jobs[card["id"]] = card_posting(card)

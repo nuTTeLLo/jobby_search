@@ -269,6 +269,9 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 			if err := s.repo.UpdateFields(prev.ID, fields); err != nil {
 				return nil, err
 			}
+			// A later entry for the same posting in this batch sees what was just
+			// stored, not the row as it was before the batch.
+			existing[in.ExternalID] = afterRefresh(prev, in)
 			result.Updated++
 			continue
 		}
@@ -349,4 +352,13 @@ func refreshedAppliedBefore(applied map[string]bool, in domain.DiscoveredJobInpu
 		company = prev.CompanyName
 	}
 	return applied[normalizeCompany(company)]
+}
+
+// afterRefresh is prev as refreshFields left it, for the columns a later refresh in
+// the same batch reads: the company, which stays when the refresh sent none.
+func afterRefresh(prev domain.DiscoveredJob, in domain.DiscoveredJobInput) domain.DiscoveredJob {
+	if in.CompanyName != "" {
+		prev.CompanyName = in.CompanyName
+	}
+	return prev
 }
