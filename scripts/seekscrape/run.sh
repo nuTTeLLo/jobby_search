@@ -47,10 +47,20 @@ load_settings() {
 # past a 1Password or fnox failure that has since cleared.
 scrape() {
     load_settings
+    if [ -n "${PINNED_TRACKER:-}" ]; then
+        # The retry finishes the first attempt's work: same tracker and account, even
+        # if the settings file changed in the meantime (only the secret is reloaded).
+        if [ "$TRACKER_URL|$TRACKER_USER_ID|$TRACKER_EMAIL" != "$PINNED_TRACKER" ]; then
+            echo "seekscrape: tracker settings changed since the first attempt; the retry keeps the first attempt's" >&2
+        fi
+        IFS='|' read -r TRACKER_URL TRACKER_USER_ID TRACKER_EMAIL <<<"$PINNED_TRACKER"
+        export TRACKER_URL TRACKER_USER_ID TRACKER_EMAIL
+    else
+        PINNED_TRACKER="${TRACKER_URL:-}|${TRACKER_USER_ID:-}|${TRACKER_EMAIL:-}"
+    fi
     echo "=== seek scrape $(date '+%Y-%m-%d %H:%M %Z')${1:+ ($1)}"
     shift
-    # Touched at each attempt: install.sh keeps any release used in the last hour.
-    touch "$code" 2>/dev/null || true
+    [ -d "$code" ] && touch "$code"
     "$app/venv/bin/python" "$code/seek_browser.py" --config "$code/config.json" "$@"
 }
 
@@ -61,6 +71,12 @@ RETRY_AFTER_SECONDS="${SEEK_RETRY_AFTER_SECONDS:-900}"
 # The release, resolved once so both attempts use it, even if an install switches
 # `current` in between; SEEK_CODE lets install.sh check a release before switching.
 code="${SEEK_CODE:-$(readlink "$app/current" || echo "$app")}"
+# Pinned from the moment it is chosen until this wrapper exits, retry wait included:
+# install.sh never removes a release a live wrapper has pinned.
+pin="$app/pins/$$"
+if mkdir -p "$app/pins" 2>/dev/null && printf '%s\n' "$code" > "$pin" 2>/dev/null; then
+    trap 'rm -f "$pin"' EXIT
+fi
 scrape "" "$@"
 status=$?
 case " $* " in *" --dry-run "* | *" --check "*) exit "$status" ;; esac

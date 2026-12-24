@@ -75,11 +75,22 @@ mv -fh "$app/current.new" "$app/current"
 install -m 755 "$repo/scripts/seekscrape/run.sh" "$HOME/.local/bin/jobsearch-seekscrape.new"
 mv -f "$HOME/.local/bin/jobsearch-seekscrape.new" "$HOME/.local/bin/jobsearch-seekscrape"
 # The files of installs before releases, and old releases: all but the last two,
-# and none from the last hour, which a run (40 minutes at most, with its retry) may
-# still be using.
+# none from the last hour, and none a running wrapper has pinned.
 rm -f "$app/seek_browser.py" "$app/board_scrape.py" "$app/config.json"
 rm -rf "$app/__pycache__" "$app/next"
+# Releases a running wrapper has pinned (app/pins/<pid>, a live pid) are kept too.
+pinned=""
+for pinfile in "$app"/pins/*; do
+    [ -f "$pinfile" ] || continue
+    if kill -0 "$(basename "$pinfile")" 2>/dev/null; then
+        pinned="$pinned|$(cat "$pinfile")|"
+    else
+        rm -f "$pinfile"  # its wrapper is gone
+    fi
+done
 ls -1d "$app"/releases/*/ | sort | sed '$d' | sed '$d' | while read -r old; do
+    old="${old%/}"
+    case "$pinned" in *"|$old|"*) continue ;; esac
     if [ -n "$(find "$old" -maxdepth 0 -mmin +60)" ]; then rm -rf "$old"; fi
 done
 

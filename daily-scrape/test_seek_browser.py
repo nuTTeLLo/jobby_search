@@ -388,6 +388,29 @@ class ScrapeTest(unittest.TestCase):
         self.assertIn("9", browser.fetched)  # asked despite the pause
         self.assertIn("seek-9", [j["external_id"] for j in jobs])
 
+    def test_a_paused_placeholder_does_not_stop_a_later_niche_search_asking(self):
+        cfg = dict(self.CFG, search_terms=["Software Engineer"], remote_search_terms=["Elixir"])
+        local = sb.search_url(cfg, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        remote = sb.search_url(cfg, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
+        browser = FakeBrowser(pages={local: [(str(i), "Software Engineer", "5h ago") for i in range(1, 4)]
+                                     + [("4", "Software Engineer", "9d ago")],  # out of the window here
+                                     remote: [("4", "Backend Developer", "5h ago")]},
+                              jobs={"1": None, "2": None, "3": None,
+                                    "4": self.job("Backend Developer", "<p>We use Elixir</p>")})
+        real_eval = browser.eval
+
+        def eval_(js):
+            result = real_eval(js)
+            if "jobDetails" in js and browser.fetched[-1] in {"1", "2", "3"}:
+                return dict(result, body={"data": {}})
+            return result
+
+        browser.eval = eval_
+        with mock.patch.object(sb, "within_window", lambda posted, hours: posted >= "2026-12-20"):
+            jobs, _, _ = sb.scrape(browser, cfg, [])
+        self.assertIn("4", browser.fetched)  # 4 wasn't asked while paused, but the niche search asks
+        self.assertIn("seek-4", [j["external_id"] for j in jobs])
+
     def test_a_local_listing_without_details_is_sent_from_its_card(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
         browser = FakeBrowser(pages={local: [("1", "Software Engineer")]}, jobs={"1": None}, body={"data": {}})

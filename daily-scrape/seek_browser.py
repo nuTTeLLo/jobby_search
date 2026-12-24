@@ -744,6 +744,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                 # What is left of this search, should the browser fail on a details call.
                 pending = cards[index:]
                 job_id, title = card["id"], card["title"]
+                paused_placeholder = None
                 if job_id in jobs or not title or not title_passes(search, title):
                     continue
                 # A niche posting must name the term in its title or else in its
@@ -765,8 +766,9 @@ def scrape(browser, cfg, warnings, verbose=False):
                         time.sleep(random.uniform(1.5, 3.0))
                 elif job_id not in details and details_paused:
                     # Seek's details are failing: stop asking for ones the card can
-                    # stand in for, but keep discovering.
-                    details[job_id] = DetailsUnavailable("not asked; details paused")
+                    # stand in for, but keep discovering. Not cached, since nothing was
+                    # read: a later search that needs this one's description still asks.
+                    paused_placeholder = DetailsUnavailable("not asked; details paused")
                 elif job_id not in details:
                     try:
                         details[job_id] = fetch_job_with_retry(browser, job_id, search_path)
@@ -781,7 +783,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                                        % MAX_DETAIL_FAILURES)
                     finally:
                         time.sleep(random.uniform(1.5, 3.0))
-                job = details[job_id]
+                job = details[job_id] if job_id in details else paused_placeholder
                 if job is None:
                     continue
                 if isinstance(job, DetailsUnavailable):
