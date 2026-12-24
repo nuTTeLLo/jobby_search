@@ -350,6 +350,9 @@ class ScrapeTest(unittest.TestCase):
         patcher = mock.patch.object(sb.time, "sleep")
         patcher.start()
         self.addCleanup(patcher.stop)
+        budget = mock.patch.object(sb, "_throttle_waited", [0])  # each test's own throttle budget
+        budget.start()
+        self.addCleanup(budget.stop)
 
     def job(self, title, content="", days_ago=0):
         listed = "2026-12-21T00:00:00Z" if days_ago == 0 else "2026-12-01T00:00:00Z"

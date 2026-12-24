@@ -48,11 +48,21 @@ done
 python="$(command -v python3)"
 mkdir -p "$app/releases" "$logs" "$HOME/.local/bin" "$(dirname "$plist")"
 
-# One install at a time (mkdir is atomic); a stale lock from a killed install is
-# for the user to remove.
+# One install at a time (mkdir is atomic). The lock holds its installer's pid, so a
+# lock left by a killed install (its pid gone) is taken over, not left blocking.
 lock="$app/.install-lock"
-mkdir "$lock" 2>/dev/null || { echo "Another install is running (or $lock is stale)." >&2; exit 1; }
-trap 'rmdir "$lock" 2>/dev/null' EXIT
+if ! mkdir "$lock" 2>/dev/null; then
+    holder="$(cat "$lock/pid" 2>/dev/null || true)"
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+        echo "Another install (pid $holder) is running." >&2
+        exit 1
+    fi
+    echo "Taking over a stale install lock (pid ${holder:-unknown} is gone)." >&2
+    rm -rf "$lock"
+    mkdir "$lock" 2>/dev/null || { echo "Another install took the lock first." >&2; exit 1; }
+fi
+echo $$ > "$lock/pid"
+trap 'rm -rf "$lock"' EXIT
 
 # Dependencies are only added, never upgraded, so an install can't change what the
 # installed release runs on.
