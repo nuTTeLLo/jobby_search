@@ -447,6 +447,20 @@ class ScrapeTest(unittest.TestCase):
                 sb.fetch_job_with_retry(mock.Mock(eval=lambda js: next(replies)), "1")
             self.assertEqual(waits, [expected])
 
+    def test_retry_after_in_either_form_and_never_negative(self):
+        now = sb.datetime(2026, 12, 24, 0, 0, tzinfo=sb.timezone.utc)
+        self.assertEqual(sb.retry_after_seconds("45"), 45)
+        self.assertEqual(sb.retry_after_seconds("Thu, 24 Dec 2026 00:01:30 GMT", now), 90)
+        self.assertEqual(sb.retry_after_seconds("Wed, 23 Dec 2026 23:00:00 GMT", now), 0)  # in the past
+        for bad in ("-1", "soon", None, ""):
+            self.assertEqual(sb.retry_after_seconds(bad), sb.THROTTLE_WAIT_DEFAULT)
+
+    def test_a_details_reply_from_off_seek_is_unavailable(self):
+        browser = mock.Mock(eval=lambda js: {"status": 200, "host": "au.seek.com", "replyHost": "evil.example",
+                                             "body": {"data": {"jobDetails": {"job": self.job("x")}}}})
+        with self.assertRaisesRegex(sb.DetailsUnavailable, "not Seek"):
+            sb.fetch_job(browser, "1")
+
     def test_a_browser_failure_on_a_details_call_keeps_the_pending_cards(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
         browser = FakeBrowser(pages={local: [("1", "Software Engineer", "5h ago"), ("2", "Software Engineer", "5h ago")]},

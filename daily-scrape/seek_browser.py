@@ -19,6 +19,7 @@ no results ends the run with a Telegram warning.
 """
 
 import argparse
+import email.utils
 import fcntl
 import json
 import math
@@ -96,6 +97,7 @@ DETAILS_JS = """(async () => {
   let body = null;
   try { body = await r.json(); } catch (e) {}
   return JSON.stringify({status: r.status, host: location.hostname, body,
+                         replyHost: r.url ? new URL(r.url).hostname : location.hostname,
                          retryAfter: r.headers.get('Retry-After')});
 })()"""
 
@@ -434,13 +436,12 @@ def fetch_job(browser, job_id):
     result = browser.eval(DETAILS_JS % (json.dumps(list(SEEK_HOSTS)), json.dumps(job_id), json.dumps(DETAILS_QUERY)))
     if not on_seek(result.get("host") or ""):
         raise BrowserError("jobDetails ran on %s, not Seek" % (result.get("host") or "no page"))
+    # fetch follows redirects, so where the reply came from is checked too, not only
+    # the page that asked.
+    if result.get("replyHost") is not None and not on_seek(result["replyHost"]):
+        raise DetailsUnavailable("reply came from %s, not Seek" % result["replyHost"])
     if result.get("status") != 200:
-        throttle = None
-        if result.get("status") == 429:
-            try:
-                throttle = int(result.get("retryAfter") or "")
-            except ValueError:
-                throttle = THROTTLE_WAIT_DEFAULT
+        throttle = retry_after_seconds(result.get("retryAfter")) if result.get("status") == 429 else None
         raise DetailsUnavailable("HTTP %s" % result.get("status"), throttle)
     body = result.get("body")
     if not isinstance(body, dict):
@@ -541,6 +542,24 @@ DETAILS_RETRY_SECONDS = 5
 # For a 429 on details: Retry-After, capped; or this when Seek gives none.
 THROTTLE_WAIT_DEFAULT = 30
 THROTTLE_WAIT_CAP = 120
+
+
+def retry_after_seconds(header, now=None):
+    """Seconds a Retry-After asks for, in either form (seconds, or an HTTP date), or
+    THROTTLE_WAIT_DEFAULT when it is missing, unreadable or negative."""
+    if not header:
+        return THROTTLE_WAIT_DEFAULT
+    header = str(header).strip()
+    if re.fullmatch(r"\d+", header):
+        return int(header)
+    try:
+        when = email.utils.parsedate_to_datetime(header)
+    except (TypeError, ValueError):
+        return THROTTLE_WAIT_DEFAULT
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    seconds = (when - (now or datetime.now(timezone.utc))).total_seconds()
+    return max(0, math.ceil(seconds))
 
 
 def fetch_job_with_retry(browser, job_id):
