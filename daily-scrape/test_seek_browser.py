@@ -652,11 +652,12 @@ class ScrapeTest(unittest.TestCase):
             sb.fetch_job(browser, "1")
         self.assertIn("catch (e)", sb.DETAILS_JS)
 
-    def test_a_browser_failure_on_a_later_page_keeps_the_earlier_local_cards(self):
+    def test_a_later_page_failure_still_processes_the_earlier_cards_fully(self):
         search = bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL)
         p1, p2 = sb.search_url(self.CFG, search), sb.search_url(self.CFG, search, page=2)
-        browser = FakeBrowser(pages={p1: [(str(i), "Software Engineer", "5h ago") for i in range(20)]},
-                              jobs={str(i): self.job("Software Engineer") for i in range(20)})
+        jobs_ = {str(i): self.job("Software Engineer", "<p>full</p>") for i in range(20)}
+        jobs_["19"] = self.job("Software Engineer Intern")  # its GraphQL title is excluded
+        browser = FakeBrowser(pages={p1: [(str(i), "Software Engineer", "5h ago") for i in range(20)]}, jobs=jobs_)
         real_open = browser.open
 
         def open_(url):
@@ -665,9 +666,15 @@ class ScrapeTest(unittest.TestCase):
             real_open(url)
 
         browser.open = open_
-        jobs, _, stopped = sb.scrape(browser, self.CFG, [])
+        with mock.patch.object(sb, "within_window", lambda posted, hours: True):
+            jobs, _, stopped = sb.scrape(browser, self.CFG, [])
         self.assertIn("did not load", stopped)
-        self.assertEqual(len(jobs), 20)
+        self.assertEqual(len(jobs), 19)  # details fetched; the excluded one not re-added from its card
+        self.assertTrue(all(j["description"] == "full" for j in jobs))
+
+    def test_eval_output_that_is_not_json_is_a_browser_error(self):
+        with self.assertRaises(sb.BrowserError):
+            sb.parse_eval_output("Error: something odd\n")
 
     def test_an_error_status_fails_the_search(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))

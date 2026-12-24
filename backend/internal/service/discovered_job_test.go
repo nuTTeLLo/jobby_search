@@ -113,16 +113,16 @@ func TestLatestApplications(t *testing.T) {
 
 func TestRefreshFieldsKeepsWhatAScrapeCouldNotFind(t *testing.T) {
 	full := refreshFields(domain.DiscoveredJobInput{
-		JobTitle: "Engineer", PostedDate: "2026-12-21", Description: "text",
+		JobTitle: "Engineer", PostedDate: "2026-12-21", Description: "text", CompanyName: "Acme", Location: "Melbourne",
 	}, domain.ApplyTypeExternal, false)
-	for _, column := range []string{"posted_date", "description"} {
+	for _, column := range []string{"posted_date", "description", "company_name", "location"} {
 		if _, ok := full[column]; !ok {
 			t.Errorf("a full re-scrape should update %s", column)
 		}
 	}
 
 	partial := refreshFields(domain.DiscoveredJobInput{JobTitle: "Engineer"}, domain.ApplyTypeUnknown, false)
-	for _, column := range []string{"posted_date", "description"} {
+	for _, column := range []string{"posted_date", "description", "company_name", "location"} {
 		if _, ok := partial[column]; ok {
 			t.Errorf("an empty %s should keep the stored value", column)
 		}

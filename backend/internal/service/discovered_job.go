@@ -309,7 +309,7 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 // refreshFields are the columns a re-scrape of an already stored posting updates.
 // DiscoveredAt is never among them, so a posting stays under the day it was first
 // seen, and neither is dismissed, so a dismissed row is never resurrected. An empty
-// description or posted date keeps what is stored (a scraper that couldn't read a
+// description, posted date, company or location keeps what is stored (a scraper that couldn't read a
 // posting's details still sends what it has, and should not erase what an earlier
 // run learnt). The apply type is always replaced, unknown included: nothing in a
 // refresh shows that how to apply is unchanged, so a stale Easy Apply is worse than
@@ -317,8 +317,6 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 func refreshFields(in domain.DiscoveredJobInput, applyType string, appliedBefore bool) map[string]interface{} {
 	fields := map[string]interface{}{
 		"job_title":      in.JobTitle,
-		"company_name":   in.CompanyName,
-		"location":       in.Location,
 		"job_url":        in.JobURL,
 		"apply_url":      in.ApplyURL,
 		"source":         in.Source,
@@ -330,6 +328,14 @@ func refreshFields(in domain.DiscoveredJobInput, applyType string, appliedBefore
 	}
 	if in.PostedDate != "" {
 		fields["posted_date"] = in.PostedDate
+	}
+	// The company is also what groups a role across boards (match_key), so a blank
+	// one would split it off from its other copies.
+	if in.CompanyName != "" {
+		fields["company_name"] = in.CompanyName
+	}
+	if in.Location != "" {
+		fields["location"] = in.Location
 	}
 	return fields
 }

@@ -355,8 +355,11 @@ def parse_eval_output(out):
     lines = [line for line in out.strip().splitlines() if line.strip()]
     if not lines:
         raise BrowserError("eval returned nothing")
-    value = json.loads(lines[-1])
-    return json.loads(value) if isinstance(value, str) else value
+    try:
+        value = json.loads(lines[-1])
+        return json.loads(value) if isinstance(value, str) else value
+    except ValueError as exc:  # JSONDecodeError: not what our scripts return
+        raise BrowserError("eval printed something that isn't JSON (%s): %s" % (exc, lines[-1][:120]))
 
 
 # ---------------------------------------------------------------------------- search
@@ -649,8 +652,16 @@ def scrape(browser, cfg, warnings, verbose=False):
         for search in bs.planned_searches(cfg, "seek"):
             current_search = search
             pending = []
+            deferred = None
             try:
                 cards = read_search(browser, cfg, search, warnings)
+            except BrowserError as exc:
+                if not getattr(exc, "cards", None):
+                    raise
+                # A later page failed to load; the browser may still answer. The
+                # earlier pages' cards go through as usual (details included), and the
+                # failure then stops the run.
+                deferred, cards, exc.cards = exc, exc.cards, []
             except SearchFailed as exc:
                 failed = "seek '%s' failed: %s" % (bs.search_label(search), exc)
                 if exc.cards:
@@ -741,6 +752,9 @@ def scrape(browser, cfg, warnings, verbose=False):
                 ):
                     continue
                 jobs[job_id] = posting
+            pending = []
+            if deferred is not None:
+                raise deferred
             time.sleep(random.uniform(3.0, 6.0))
     except BrowserError as exc:
         stopped = str(exc) if not stopped else "%s; then %s" % (stopped, exc)
