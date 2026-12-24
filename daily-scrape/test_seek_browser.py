@@ -406,7 +406,14 @@ class ScrapeTest(unittest.TestCase):
             return result
 
         browser.eval = eval_
-        with mock.patch.object(sb, "within_window", lambda posted, hours: posted >= "2026-12-20"):
+
+        class Fixed(sb.datetime):  # a fixed "now", so "9d ago" stays out of the window
+            @classmethod
+            def now(cls, tz=None):
+                return sb.datetime(2026, 12, 24, 9, 15, tzinfo=sb.MELBOURNE).astimezone(tz)
+
+        with mock.patch.object(sb, "datetime", Fixed), \
+                mock.patch.object(sb, "within_window", lambda posted, hours: posted >= "2026-12-20"):
             jobs, _, _ = sb.scrape(browser, cfg, [])
         self.assertIn("4", browser.fetched)  # 4 wasn't asked while paused, but the niche search asks
         self.assertIn("seek-4", [j["external_id"] for j in jobs])

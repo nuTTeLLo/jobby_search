@@ -50,7 +50,7 @@ scrape() {
     if [ -n "${PINNED_TRACKER:-}" ]; then
         # The retry finishes the first attempt's work: same tracker and account, even
         # if the settings file changed in the meantime (only the secret is reloaded).
-        if [ "$TRACKER_URL|$TRACKER_USER_ID|$TRACKER_EMAIL" != "$PINNED_TRACKER" ]; then
+        if [ "${TRACKER_URL:-}|${TRACKER_USER_ID:-}|${TRACKER_EMAIL:-}" != "$PINNED_TRACKER" ]; then
             echo "seekscrape: tracker settings changed since the first attempt; the retry keeps the first attempt's" >&2
         fi
         IFS='|' read -r TRACKER_URL TRACKER_USER_ID TRACKER_EMAIL <<<"$PINNED_TRACKER"

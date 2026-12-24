@@ -30,8 +30,9 @@ fi
 # Looked for on the launcher's own PATH (run.sh sets it), not this shell's: a tool
 # found only here would be missing when launchd runs the job.
 launcher_path="$(sed -n 's/^export PATH="\(.*\)"$/\1/p' "$repo/scripts/seekscrape/run.sh" | head -1)"
-launcher_path="${launcher_path//\$USER/$USER}"
-launcher_path="${launcher_path//\$HOME/$HOME}"
+# Quoted replacements: an & in $HOME would otherwise stand for the matched text.
+launcher_path="${launcher_path//\$USER/"$USER"}"
+launcher_path="${launcher_path//\$HOME/"$HOME"}"
 for tool in terminal-browser rex fnox; do
     PATH="$launcher_path" command -v "$tool" >/dev/null ||
         { echo "$tool is not on the launcher's PATH ($launcher_path)." >&2; exit 1; }
