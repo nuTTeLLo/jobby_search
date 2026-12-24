@@ -76,13 +76,17 @@ scrape() {
 RETRY_AFTER_SECONDS="${SEEK_RETRY_AFTER_SECONDS:-900}"
 # The release, resolved once so both attempts use it, even if an install switches
 # `current` in between; SEEK_CODE lets install.sh check a release before switching.
-code="${SEEK_CODE:-$(readlink "$app/current" || echo "$app")}"
 # Pinned from the moment it is chosen until this wrapper exits, retry wait included:
-# install.sh never removes a release a live wrapper has pinned.
+# install.sh never removes a release a live wrapper has pinned. An install can prune
+# it between choosing and pinning, so it is checked after pinning, and chosen again
+# if it went.
 pin="$app/pins/$$"
-if mkdir -p "$app/pins" 2>/dev/null && printf '%s\n' "$code" > "$pin" 2>/dev/null; then
-    trap 'rm -f "$pin"' EXIT
-fi
+mkdir -p "$app/pins" 2>/dev/null && trap 'rm -f "$pin"' EXIT
+for _ in 1 2 3; do
+    code="${SEEK_CODE:-$(readlink "$app/current" || echo "$app")}"
+    printf '%s\n' "$code" > "$pin" 2>/dev/null || true
+    [ -d "$code" ] && break
+done
 scrape "" "$@"
 status=$?
 case " $* " in *" --dry-run "* | *" --check "*) exit "$status" ;; esac

@@ -354,6 +354,8 @@ class Browser:
                     # It did load, somewhere else: another run, or the page moved the
                     # tab. Like a moved tab found after loading, that halts the run.
                     raise halting(message + "; the tab is on another page", ())
+                if same_page(href, url):
+                    self.url = url  # still loading, but on this page: details are asked from it
                 raise BrowserError(message)
         time.sleep(PAGE_SETTLE_SECONDS)
         self.url = url
@@ -719,6 +721,9 @@ def scrape(browser, cfg, warnings, verbose=False):
         return posting
 
     counts, jobs, details = {}, {}, {}
+    # Sent from their card alone so far: a later search may still get their details
+    # (one more try each), and its fuller posting then replaces the card's.
+    card_only, refetched = set(), set()
     _throttle_waited[0] = 0  # this run's share of THROTTLE_WAIT_BUDGET
     failures_in_a_row = 0
     stopped = None
@@ -758,7 +763,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                 pending = cards[index:]
                 job_id, title = card["id"], card["title"]
                 paused_placeholder = None
-                if job_id in jobs or not title or not title_passes(search, title):
+                if (job_id in jobs and job_id not in card_only) or not title or not title_passes(search, title):
                     continue
                 # A niche posting must name the term in its title or else in its
                 # description, and only a title that looks like the right kind of
@@ -777,6 +782,12 @@ def scrape(browser, cfg, warnings, verbose=False):
                         details[job_id] = exc
                     finally:
                         time.sleep(random.uniform(1.5, 3.0))
+                if (job_id in card_only and job_id not in refetched and not details_paused
+                        and isinstance(details.get(job_id), DetailsUnavailable)):
+                    refetched.add(job_id)
+                    del details[job_id]  # its one more try, in the branch below
+                if job_id in details:
+                    pass
                 elif job_id not in details and details_paused:
                     # Seek's details are failing: stop asking for ones the card can
                     # stand in for, but keep discovering. Not cached, since nothing was
@@ -799,6 +810,8 @@ def scrape(browser, cfg, warnings, verbose=False):
                 job = details[job_id] if job_id in details else paused_placeholder
                 if job is None:
                     continue
+                if isinstance(job, DetailsUnavailable) and job_id in card_only:
+                    continue  # already sent from its card
                 if isinstance(job, DetailsUnavailable):
                     # A local listing, or a niche one whose title names the term,
                     # qualifies on its card alone, so it still goes in, as the board
@@ -816,6 +829,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                     # no date): a blank one would pass within_window unchecked.
                     if within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"]):
                         jobs[job_id] = posting
+                        card_only.add(job_id)
                         sent = "seek %s (%s): details unavailable (%s); sent from its card only" % (job_id, title, job)
                         warnings.append(sent)
                         # The run counts as failed, so the wrapper's retry may get its details.
@@ -824,6 +838,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                 posting = qualifying(search, card, job)
                 if posting:
                     jobs[job_id] = posting
+                    card_only.discard(job_id)
             pending = []
             if deferred is not None:
                 raise deferred

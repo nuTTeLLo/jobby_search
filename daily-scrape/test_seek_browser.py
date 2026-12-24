@@ -242,6 +242,21 @@ class OpenElsewhereTest(unittest.TestCase):
         self.assertFalse(caught.exception.halt)
 
 
+class TimeoutPageTest(unittest.TestCase):
+    def test_a_timeout_still_loading_the_requested_page_records_it(self):
+        url = "https://www.seek.com.au/x-jobs/in-Melbourne-VIC?daterange=2&page=2"
+        browser = sb.Browser("k")
+        browser.url = "https://www.seek.com.au/x-jobs/in-Melbourne-VIC?daterange=2"
+        browser.action = lambda *command: ""
+        browser.eval = lambda js: {"ready": "loading", "href": url.replace("www.seek.com.au", "au.seek.com")}
+        clock = iter(range(0, 1000, 10))
+        with mock.patch.object(sb.time, "sleep"), mock.patch.object(sb.time, "monotonic", lambda: next(clock)):
+            with self.assertRaises(sb.BrowserError) as caught:
+                browser.open(url)
+        self.assertFalse(caught.exception.halt)
+        self.assertEqual(browser.url, url)
+
+
 class ParsingTest(unittest.TestCase):
     def test_eval_output_is_decoded_twice(self):
         out = 'note\n' + json.dumps(json.dumps({"cards": [{"id": "1"}]})) + '\n'
@@ -417,6 +432,30 @@ class ScrapeTest(unittest.TestCase):
             jobs, _, _ = sb.scrape(browser, cfg, [])
         self.assertIn("4", browser.fetched)  # 4 wasn't asked while paused, but the niche search asks
         self.assertIn("seek-4", [j["external_id"] for j in jobs])
+
+    def test_a_later_search_enriches_a_card_only_listing(self):
+        cfg = dict(self.CFG, search_terms=["Software Engineer"], remote_search_terms=["Elixir"])
+        local = sb.search_url(cfg, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
+        remote = sb.search_url(cfg, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
+        browser = FakeBrowser(pages={local: [("1", "Software Engineer", "5h ago")],
+                                     remote: [("1", "Software Engineer", "5h ago")]},
+                              jobs={"1": self.job("Software Engineer", "<p>Elixir all day</p>")})
+        real_eval = browser.eval
+        attempts = []
+
+        def eval_(js):
+            result = real_eval(js)
+            if "jobDetails" in js:
+                attempts.append(1)
+                if len(attempts) <= 2:  # the local search's try and its retry fail
+                    return dict(result, body={"data": {}})
+            return result
+
+        browser.eval = eval_
+        with mock.patch.object(sb, "within_window", lambda posted, hours: True):
+            jobs, _, _ = sb.scrape(browser, cfg, [])
+        self.assertEqual(len(attempts), 3)  # one more try, in the niche search
+        self.assertEqual(jobs[0]["description"], "Elixir all day")  # the card-only posting was replaced
 
     def test_a_local_listing_without_details_is_sent_from_its_card(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
