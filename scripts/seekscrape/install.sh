@@ -27,6 +27,13 @@ if [ ${#blank[@]} -gt 0 ]; then
     echo "Set ${blank[*]} in $config (scripts/fitsweep/install.sh creates it), then run this again." >&2
     exit 1
 fi
+# Telegram is how a failed run gets noticed; without it there are only local logs.
+telegram="$HOME/.config/jobsearch/telegram.env"
+for name in TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID; do
+    if ! grep -Eq "^${name}=.+" "$telegram" 2>/dev/null; then
+        echo "Warning: $name is not set in $telegram, so failed runs will only show in the logs." >&2
+    fi
+done
 # Looked for on the launcher's own PATH (run.sh sets it), not this shell's: a tool
 # found only here would be missing when launchd runs the job.
 launcher_path="$(sed -n 's/^export PATH="\(.*\)"$/\1/p' "$repo/scripts/seekscrape/run.sh" | head -1)"
