@@ -494,7 +494,7 @@ def fetch_job(browser, job_id, expected_path=None):
     # fetch follows redirects, so where the reply came from is checked too, not only
     # the page that asked.
     if result.get("replyHost") is not None and not on_seek(result["replyHost"]):
-        raise DetailsUnavailable("reply came from %s, not Seek" % result["replyHost"])
+        raise halting("jobDetails was answered from %s, not Seek; no more requests" % result["replyHost"], ())
     if result.get("status") != 200:
         throttle = retry_after_seconds(result.get("retryAfter")) if result.get("status") == 429 else None
         raise DetailsUnavailable("HTTP %s" % result.get("status"), throttle)
@@ -706,15 +706,6 @@ def scrape(browser, cfg, warnings, verbose=False):
             return False
         return not (exclude_re and exclude_re.search(title))
 
-    def globally_eligible(card, job):
-        """The checks that don't depend on the search: the exclude list on Seek's own
-        title, and the date window."""
-        posting = to_posting(card["id"], card, job)
-        if exclude_re and exclude_re.search(posting["job_title"]):
-            return False
-        return within_window(posting["posted_date"] or listed_date(card.get("listed"), card.get("seen_at")),
-                             cfg["hours_old"])
-
     def qualifying(search, card, job):
         """The posting from a card and its read details, if it qualifies for this
         search, or None. Used for fresh and cached details alike: a niche
@@ -735,7 +726,7 @@ def scrape(browser, cfg, warnings, verbose=False):
     counts, jobs, details = {}, {}, {}
     # Sent from their card alone so far: a later search may still get their details
     # (one more try each), and its fuller posting then replaces the card's.
-    card_only, refetched = set(), set()
+    card_only, refetched = {}, set()  # card_only: id -> the search that accepted its card
     _throttle_waited[0] = 0  # this run's share of THROTTLE_WAIT_BUDGET
     failures_in_a_row = 0
     stopped = None
@@ -823,7 +814,7 @@ def scrape(browser, cfg, warnings, verbose=False):
                 if job is None:
                     if job_id in card_only:  # its details now say Seek has taken it down
                         jobs.pop(job_id, None)
-                        card_only.discard(job_id)
+                        card_only.pop(job_id, None)
                     continue
                 if isinstance(job, DetailsUnavailable) and job_id in card_only:
                     continue  # already sent from its card
@@ -844,21 +835,25 @@ def scrape(browser, cfg, warnings, verbose=False):
                     # no date): a blank one would pass within_window unchecked.
                     if within_window(listed_date(card.get("listed"), card.get("seen_at")), cfg["hours_old"]):
                         jobs[job_id] = posting
-                        card_only.add(job_id)
+                        card_only[job_id] = search
                         sent = "seek %s (%s): details unavailable (%s); sent from its card only" % (job_id, title, job)
                         warnings.append(sent)
                         # The run counts as failed, so the wrapper's retry may get its details.
                         stopped = sent if not stopped else "%s; %s" % (stopped, sent)
                     continue
                 posting = qualifying(search, card, job)
+                if not posting and job_id in card_only:
+                    # Not for this search, but its card got in through an earlier one:
+                    # judged by that search's rules now its details are known. If it still
+                    # qualifies there, the fuller posting replaces the card's; if not,
+                    # it goes, since nothing accepts it any more.
+                    posting = qualifying(card_only[job_id], card, job)
+                    if not posting:
+                        jobs.pop(job_id, None)
+                        card_only.pop(job_id, None)
                 if posting:
                     jobs[job_id] = posting
-                    card_only.discard(job_id)
-                elif job_id in card_only and not globally_eligible(card, job):
-                    # Its details now rule it out for every search (an excluded title, or
-                    # out of the window), not only this one: the card's posting goes.
-                    jobs.pop(job_id, None)
-                    card_only.discard(job_id)
+                    card_only.pop(job_id, None)
             pending = []
             if deferred is not None:
                 raise deferred

@@ -78,6 +78,7 @@ if ! SEEK_CODE="$release" bash "$repo/scripts/seekscrape/run.sh" --check; then
     echo "The tracker check failed; the installed job is unchanged. Fix it, then run this again." >&2
     exit 1
 fi
+rm -f "$app/current.new"  # a stale one, from an install that stopped here, would be followed by ln
 ln -s "$release" "$app/current.new"
 mv -fh "$app/current.new" "$app/current"
 install -m 755 "$repo/scripts/seekscrape/run.sh" "$HOME/.local/bin/jobsearch-seekscrape.new"

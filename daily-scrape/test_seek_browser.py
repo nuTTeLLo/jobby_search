@@ -462,7 +462,8 @@ class ScrapeTest(unittest.TestCase):
         local = sb.search_url(cfg, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
         remote = sb.search_url(cfg, bs.Search("Elixir", "Elixir", bs.SCOPE_REMOTE))
         for later, kept in ((None, False), (self.job("Software Engineer Intern"), False),
-                            (self.job("Software Engineer", "<p>Go only</p>"), True)):
+                            (self.job("Software Engineer", "<p>Go only</p>"), True),
+                            (self.job("Data Analyst", "<p>Elixir</p>"), False)):  # neither search's title rule
             browser = FakeBrowser(pages={local: [("1", "Software Engineer", "5h ago")],
                                          remote: [("1", "Software Engineer", "5h ago")]}, jobs={"1": later})
             real_eval = browser.eval
@@ -480,6 +481,8 @@ class ScrapeTest(unittest.TestCase):
             with mock.patch.object(sb, "within_window", lambda posted, hours: True):
                 jobs, _, _ = sb.scrape(browser, cfg, [])
             self.assertEqual(bool(jobs), kept, later)  # removed, excluded, or only this search's rejection
+            if kept:
+                self.assertEqual(jobs[0]["description"], "Go only")  # the enriched posting, not the card
 
     def test_pages_follow_results_per_search(self):
         search = bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL)
@@ -624,11 +627,18 @@ class ScrapeTest(unittest.TestCase):
         self.assertTrue(caught.exception.halt)
         self.assertEqual(len(calls), 1)
 
-    def test_a_details_reply_from_off_seek_is_unavailable(self):
-        browser = mock.Mock(eval=lambda js: {"status": 200, "host": "au.seek.com", "replyHost": "evil.example",
-                                             "body": {"data": {"jobDetails": {"job": self.job("x")}}}})
-        with self.assertRaisesRegex(sb.DetailsUnavailable, "not Seek"):
-            sb.fetch_job(browser, "1")
+    def test_a_details_reply_from_off_seek_halts(self):
+        calls = []
+
+        def eval_(js):
+            calls.append(js)
+            return {"status": 200, "host": "au.seek.com", "replyHost": "evil.example",
+                    "body": {"data": {"jobDetails": {"job": self.job("x")}}}}
+
+        with self.assertRaisesRegex(sb.BrowserError, "not Seek") as caught, mock.patch.object(sb.time, "sleep"):
+            sb.fetch_job_with_retry(mock.Mock(eval=eval_), "1")
+        self.assertTrue(caught.exception.halt)
+        self.assertEqual(len(calls), 1)  # no retry
 
     def test_a_browser_failure_on_a_details_call_keeps_the_pending_cards(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))
