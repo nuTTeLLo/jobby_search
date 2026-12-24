@@ -336,8 +336,13 @@ class Browser:
             if state.get("ready") == "complete" and same_page(state.get("href") or "", url):
                 break
             if time.monotonic() > deadline:
-                raise BrowserError("%s did not load within %ds (at %s)"
-                                   % (url, PAGE_LOAD_TIMEOUT, state.get("href") or "no page"))
+                href = state.get("href") or ""
+                message = "%s did not load within %ds (at %s)" % (url, PAGE_LOAD_TIMEOUT, href or "no page")
+                if state.get("ready") == "complete" and href:
+                    # It did load, somewhere else: another run, or the page moved the
+                    # tab. Like a moved tab found after loading, that halts the run.
+                    raise halting(message + "; the tab is on another page", ())
+                raise BrowserError(message)
         time.sleep(PAGE_SETTLE_SECONDS)
 
     def eval(self, js):
@@ -578,6 +583,12 @@ def retry_after_seconds(header, now=None):
     return max(0, math.ceil(seconds))
 
 
+# Throttle waits share this budget per run, so repeated 429s can't hold the run (and
+# the browser lock) for long; once spent, retries are back to the short wait.
+THROTTLE_WAIT_BUDGET = 300
+_throttle_waited = [0]
+
+
 def fetch_job_with_retry(browser, job_id):
     """fetch_job, asked once more after a short wait when the reply is unusable: a
     posting sent from its card alone is scored on less, so a passing glitch should
@@ -586,7 +597,11 @@ def fetch_job_with_retry(browser, job_id):
         return fetch_job(browser, job_id)
     except DetailsUnavailable as exc:
         # A 429 waits as long as Seek asked (capped); anything else, a moment.
-        wait = DETAILS_RETRY_SECONDS if exc.retry_after is None else min(exc.retry_after, THROTTLE_WAIT_CAP)
+        wait = DETAILS_RETRY_SECONDS
+        if exc.retry_after is not None:
+            left = max(0, THROTTLE_WAIT_BUDGET - _throttle_waited[0])
+            wait = min(exc.retry_after, THROTTLE_WAIT_CAP, left) if left else DETAILS_RETRY_SECONDS
+            _throttle_waited[0] += wait if left else 0
         time.sleep(wait)
         return fetch_job(browser, job_id)
 
@@ -656,6 +671,7 @@ def scrape(browser, cfg, warnings, verbose=False):
         return not (exclude_re and exclude_re.search(title))
 
     counts, jobs, details = {}, {}, {}
+    _throttle_waited[0] = 0  # this run's share of THROTTLE_WAIT_BUDGET
     failures_in_a_row = 0
     stopped = None
     current_search = None

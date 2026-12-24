@@ -220,6 +220,28 @@ class LockTest(unittest.TestCase):
             self.assertFalse(sb.acquire(None, 0))
 
 
+class OpenElsewhereTest(unittest.TestCase):
+    def test_a_load_that_ends_on_another_page_halts(self):
+        browser = sb.Browser("k")
+        browser.action = lambda *command: ""
+        browser.eval = lambda js: {"ready": "complete", "href": "https://au.seek.com/chef-jobs"}
+        clock = iter(range(0, 1000, 10))
+        with mock.patch.object(sb.time, "sleep"), mock.patch.object(sb.time, "monotonic", lambda: next(clock)):
+            with self.assertRaises(sb.BrowserError) as caught:
+                browser.open("https://www.seek.com.au/software-engineer-jobs/in-Melbourne-VIC?daterange=2")
+        self.assertTrue(caught.exception.halt)
+
+    def test_a_load_that_never_completes_does_not_halt(self):
+        browser = sb.Browser("k")
+        browser.action = lambda *command: ""
+        browser.eval = lambda js: {"ready": "loading", "href": ""}
+        clock = iter(range(0, 1000, 10))
+        with mock.patch.object(sb.time, "sleep"), mock.patch.object(sb.time, "monotonic", lambda: next(clock)):
+            with self.assertRaises(sb.BrowserError) as caught:
+                browser.open("https://www.seek.com.au/x-jobs/in-Melbourne-VIC?daterange=2")
+        self.assertFalse(caught.exception.halt)
+
+
 class ParsingTest(unittest.TestCase):
     def test_eval_output_is_decoded_twice(self):
         out = 'note\n' + json.dumps(json.dumps({"cards": [{"id": "1"}]})) + '\n'
@@ -454,6 +476,17 @@ class ScrapeTest(unittest.TestCase):
         self.assertEqual(sb.retry_after_seconds("Wed, 23 Dec 2026 23:00:00 GMT", now), 0)  # in the past
         for bad in ("-1", "soon", None, ""):
             self.assertEqual(sb.retry_after_seconds(bad), sb.THROTTLE_WAIT_DEFAULT)
+
+    def test_throttle_waits_share_one_budget(self):
+        job = self.job("x")
+        sb._throttle_waited[0] = 0
+        waits = []
+        with mock.patch.object(sb.time, "sleep", waits.append):
+            for _ in range(4):
+                replies = iter([{"status": 429, "host": "au.seek.com", "body": None, "retryAfter": "120"},
+                                {"status": 200, "host": "au.seek.com", "body": {"data": {"jobDetails": {"job": job}}}}])
+                sb.fetch_job_with_retry(mock.Mock(eval=lambda js: next(replies)), "1")
+        self.assertEqual(waits, [120, 120, 60, sb.DETAILS_RETRY_SECONDS])  # 300s budget, then the short wait
 
     def test_a_details_reply_from_off_seek_is_unavailable(self):
         browser = mock.Mock(eval=lambda js: {"status": 200, "host": "au.seek.com", "replyHost": "evil.example",

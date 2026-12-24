@@ -131,3 +131,14 @@ func TestRefreshFieldsKeepsWhatAScrapeCouldNotFind(t *testing.T) {
 		t.Errorf("an unknown apply type should still be stored, got %v", partial["apply_type"])
 	}
 }
+
+func TestRefreshedAppliedBeforeFollowsTheCompanyThatStays(t *testing.T) {
+	applied := map[string]bool{normalizeCompany("Acme"): true}
+	prev := domain.DiscoveredJob{CompanyName: "Acme"}
+	if !refreshedAppliedBefore(applied, domain.DiscoveredJobInput{}, prev) {
+		t.Error("an empty company keeps Acme, so the flag should stay true")
+	}
+	if refreshedAppliedBefore(applied, domain.DiscoveredJobInput{CompanyName: "Globex"}, prev) {
+		t.Error("a new company should be checked as sent")
+	}
+}

@@ -261,7 +261,7 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 		fit := newFitAssessment(in.Fit, now)
 
 		if prev, ok := existing[in.ExternalID]; ok {
-			fields := refreshFields(in, applyType, appliedBefore)
+			fields := refreshFields(in, applyType, refreshedAppliedBefore(applied, in, prev))
 			// An unscored re-scrape keeps the existing assessment.
 			if fit != nil {
 				fit.addColumns(fields)
@@ -338,4 +338,15 @@ func refreshFields(in domain.DiscoveredJobInput, applyType string, appliedBefore
 		fields["location"] = in.Location
 	}
 	return fields
+}
+
+// refreshedAppliedBefore is the applied-before flag for a refresh of prev. refreshFields
+// keeps the stored company when the refresh has none, so the flag then follows the
+// company that stays, not the empty one that was sent.
+func refreshedAppliedBefore(applied map[string]bool, in domain.DiscoveredJobInput, prev domain.DiscoveredJob) bool {
+	company := in.CompanyName
+	if company == "" {
+		company = prev.CompanyName
+	}
+	return applied[normalizeCompany(company)]
 }
