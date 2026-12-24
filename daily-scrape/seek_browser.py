@@ -87,6 +87,10 @@ DETAILS_JS = """(async () => {
   const expectedPath = %s;
   if (expectedPath && location.pathname.replace(/\/$/, '') !== expectedPath)
     return JSON.stringify({host: location.hostname, moved: location.href});
+  // Nor is anything sent from a Cloudflare challenge page (the same markers as READ_PAGE_JS).
+  if (/Attention Required|Just a moment/.test(document.title)
+      || document.querySelector('iframe[src*="challenges.cloudflare.com"]'))
+    return JSON.stringify({host: location.hostname, pageChallenge: document.title});
   let r;
   try {
     r = await fetch('/graphql', {
@@ -465,6 +469,8 @@ def fetch_job(browser, job_id, expected_path=None):
         raise BrowserError("jobDetails ran on %s, not Seek" % (result.get("host") or "no page"))
     if result.get("moved"):
         raise halting("the tab moved to %s during the details; is another run using it?" % result["moved"], ())
+    if result.get("pageChallenge") is not None:
+        raise halting("the page is a Cloudflare challenge (%s); not answering it" % result["pageChallenge"], ())
     if (result.get("cfMitigated") or "").lower() == "challenge":
         raise halting("Seek answered jobDetails with a Cloudflare challenge; not answering it", ())
     # fetch follows redirects, so where the reply came from is checked too, not only

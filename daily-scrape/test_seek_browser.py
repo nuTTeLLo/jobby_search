@@ -495,6 +495,13 @@ class ScrapeTest(unittest.TestCase):
         self.assertTrue(caught.exception.halt)
         self.assertLess(sb.DETAILS_JS.index("expectedPath &&"), sb.DETAILS_JS.index("fetch("))
 
+    def test_a_challenge_page_sends_no_details_request(self):
+        browser = mock.Mock(eval=lambda js: {"host": "au.seek.com", "pageChallenge": "Just a moment..."})
+        with self.assertRaises(sb.BrowserError) as caught:
+            sb.fetch_job_with_retry(browser, "1", "/x-jobs")
+        self.assertTrue(caught.exception.halt)
+        self.assertLess(sb.DETAILS_JS.index("challenges.cloudflare.com"), sb.DETAILS_JS.index("fetch("))
+
     def test_a_challenge_on_details_halts_without_a_retry(self):
         calls = []
 

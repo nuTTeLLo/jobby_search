@@ -49,9 +49,8 @@ scrape() {
     load_settings
     echo "=== seek scrape $(date '+%Y-%m-%d %H:%M %Z')${1:+ ($1)}"
     shift
-    # The installed release, resolved once so the whole run uses one; SEEK_CODE lets
-    # install.sh check a release before switching to it.
-    code="${SEEK_CODE:-$(readlink "$app/current" || echo "$app")}"
+    # Touched at each attempt: install.sh keeps any release used in the last hour.
+    touch "$code" 2>/dev/null || true
     "$app/venv/bin/python" "$code/seek_browser.py" --config "$code/config.json" "$@"
 }
 
@@ -59,6 +58,9 @@ scrape() {
 # gets one more go a little later; every POST is an upsert, so a repeat is safe.
 # Not for a dry run or a --check, which someone is watching.
 RETRY_AFTER_SECONDS="${SEEK_RETRY_AFTER_SECONDS:-900}"
+# The release, resolved once so both attempts use it, even if an install switches
+# `current` in between; SEEK_CODE lets install.sh check a release before switching.
+code="${SEEK_CODE:-$(readlink "$app/current" || echo "$app")}"
 scrape "" "$@"
 status=$?
 case " $* " in *" --dry-run "* | *" --check "*) exit "$status" ;; esac
