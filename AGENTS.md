@@ -8,7 +8,7 @@ Jobby Search is a full-stack job tracking application with three services:
 - **Backend**: Go REST API (port 8080)
 - **Frontend**: React SPA (port 5173)
 - **MCP Server**: Node.js job search service via JobSpy (port 9423)
-- **Daily scrape**: Python LinkedIn/Seek/Indeed scraper (JobSpy in-process) run as a k3s CronJob (`daily-scrape/`)
+- **Daily scrape**: Python LinkedIn/Indeed scraper (JobSpy in-process) run as a k3s CronJob, plus a Seek scrape through a real browser on the Mac (`daily-scrape/`)
 
 > **Important**: Use **bun** for Node.js package management.
 
@@ -79,7 +79,7 @@ React Frontend → Go Backend API → MCP Server → JobSpy (multi-site job sear
 
 ### Daily scrape (Python)
 
-`daily-scrape/` searches LinkedIn, Seek and Indeed each morning with JobSpy, run in-process
+`daily-scrape/` searches LinkedIn and Indeed each morning with JobSpy, run in-process
 from the `jobspy-mcp-server` fork (pinned by `JOBSPY_REF` in its Dockerfile; bump it with
 the submodule), plus a worldwide remote search for niche terms that goes straight to LinkedIn, and POSTs the results to `/api/discovered-jobs`, which surfaces them on the frontend's **Discovered**
 page (`/discovered`). It runs as the k3s CronJob `board-scrape` at 09:00 Australia/Melbourne (manifest lives in the
@@ -90,6 +90,15 @@ built by the same `docker.yml` matrix as the other services, as
 is stored (not returned by the list endpoint) for the fit sweep below. The same role on several
 boards is grouped on read by normalised company + title (`match_key`). See
 `daily-scrape/README.md`.
+
+Seek is no longer in the CronJob: since mid-December 2026 Cloudflare 403s Seek's search
+to any scripted client, from any IP, while a real browser gets through. `daily-scrape/seek_browser.py`
+runs on the Mac at 09:15 (launchd `com.jobbysearch.seekscrape`) in the terminal-browser
+in the Rex session `jobby-search`, tab `job-browser` (started there when missing), reads Seek's search pages, takes each posting's
+details from Seek's GraphQL `jobDetails` inside the page, and posts them to the same
+ingest with the same `seek-` ids and filters. It never answers a Cloudflare challenge.
+Chromium can't run in the cluster: on the Pi it never finished launching and thrashed
+the node. See `scripts/seekscrape/README.md`.
 
 ### Fit sweep (Mac)
 

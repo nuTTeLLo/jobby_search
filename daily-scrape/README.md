@@ -1,6 +1,6 @@
 # Daily board scrape
 
-Scrapes LinkedIn, Seek and Indeed each morning for newly posted roles and feeds them to
+Scrapes LinkedIn and Indeed each morning for newly posted roles and feeds them to
 the tracker's **Discovered** page (`/discovered`). It never touches the `jobs` table —
 application status stays on the boards, and this is purely a reading surface.
 
@@ -8,6 +8,11 @@ Runs as the k3s CronJob `board-scrape` at **09:00 Australia/Melbourne**
 (`k8s-services/job-tracker/09-cronjob-board-scrape.yaml` in the `raspi` repo). The
 CronJob's `timeZone` handles AEST/AEDT, so nothing in the script deals with daylight
 saving.
+
+**Seek** is scraped by `seek_browser.py` on the Mac instead, through a real browser,
+since Cloudflare started refusing Seek's search to scripted clients in mid-December 2026;
+see `../scripts/seekscrape/README.md`. The Seek code here still works for a run that
+asks for it (`--sites seek`), should Seek lift the block.
 
 ## How it works
 

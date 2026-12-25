@@ -110,3 +110,52 @@ func TestLatestApplications(t *testing.T) {
 		t.Errorf("globex = %+v, want the live application from day 10", got)
 	}
 }
+
+func TestRefreshFieldsKeepsWhatAScrapeCouldNotFind(t *testing.T) {
+	full := refreshFields(domain.DiscoveredJobInput{
+		JobTitle: "Engineer", PostedDate: "2026-12-21", Description: "text", CompanyName: "Acme", Location: "Melbourne",
+	}, domain.ApplyTypeExternal, false)
+	for _, column := range []string{"posted_date", "description", "company_name", "location"} {
+		if _, ok := full[column]; !ok {
+			t.Errorf("a full re-scrape should update %s", column)
+		}
+	}
+
+	partial := refreshFields(domain.DiscoveredJobInput{JobTitle: "Engineer"}, domain.ApplyTypeUnknown, false)
+	for _, column := range []string{"posted_date", "description", "company_name", "location"} {
+		if _, ok := partial[column]; ok {
+			t.Errorf("an empty %s should keep the stored value", column)
+		}
+	}
+	if partial["apply_type"] != domain.ApplyTypeUnknown {
+		t.Errorf("an unknown apply type should still be stored, got %v", partial["apply_type"])
+	}
+}
+
+func TestRefreshedAppliedBeforeFollowsTheCompanyThatStays(t *testing.T) {
+	applied := map[string]bool{normalizeCompany("Acme"): true}
+	prev := domain.DiscoveredJob{CompanyName: "Acme"}
+	if !refreshedAppliedBefore(applied, domain.DiscoveredJobInput{}, prev) {
+		t.Error("an empty company keeps Acme, so the flag should stay true")
+	}
+	if refreshedAppliedBefore(applied, domain.DiscoveredJobInput{CompanyName: "Globex"}, prev) {
+		t.Error("a new company should be checked as sent")
+	}
+}
+
+func TestARepeatedPostingInOneBatchSeesTheCompanyJustStored(t *testing.T) {
+	applied := map[string]bool{normalizeCompany("Acme"): true}
+	prev := domain.DiscoveredJob{CompanyName: "Acme"}
+	// First entry moves the posting to Globex; the second sends no company.
+	first := domain.DiscoveredJobInput{CompanyName: "Globex"}
+	if refreshedAppliedBefore(applied, first, prev) {
+		t.Fatal("Globex has no application")
+	}
+	prev = afterRefresh(prev, first)
+	if refreshedAppliedBefore(applied, domain.DiscoveredJobInput{}, prev) {
+		t.Error("the second entry keeps Globex, so the flag should stay false, not follow the old Acme")
+	}
+	if afterRefresh(prev, domain.DiscoveredJobInput{}).CompanyName != "Globex" {
+		t.Error("an empty company should keep the one stored")
+	}
+}

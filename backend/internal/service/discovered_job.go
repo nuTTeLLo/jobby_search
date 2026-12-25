@@ -261,30 +261,17 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 		fit := newFitAssessment(in.Fit, now)
 
 		if prev, ok := existing[in.ExternalID]; ok {
-			// Keep the original DiscoveredAt so a posting stays under the day it was
-			// first seen, and never resurrect a dismissed row.
-			fields := map[string]interface{}{
-				"job_title":      in.JobTitle,
-				"company_name":   in.CompanyName,
-				"location":       in.Location,
-				"job_url":        in.JobURL,
-				"apply_url":      in.ApplyURL,
-				"source":         in.Source,
-				"posted_date":    in.PostedDate,
-				"apply_type":     applyType,
-				"applied_before": appliedBefore,
-			}
-			// An unscored re-scrape keeps the existing assessment, and a missing
-			// description keeps the stored one.
+			fields := refreshFields(in, applyType, refreshedAppliedBefore(applied, in, prev))
+			// An unscored re-scrape keeps the existing assessment.
 			if fit != nil {
 				fit.addColumns(fields)
-			}
-			if in.Description != "" {
-				fields["description"] = in.Description
 			}
 			if err := s.repo.UpdateFields(prev.ID, fields); err != nil {
 				return nil, err
 			}
+			// A later entry for the same posting in this batch sees what was just
+			// stored, not the row as it was before the batch.
+			existing[in.ExternalID] = afterRefresh(prev, in)
 			result.Updated++
 			continue
 		}
@@ -320,4 +307,58 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 	result.Pruned = pruned
 
 	return result, nil
+}
+
+// refreshFields are the columns a re-scrape of an already stored posting updates.
+// DiscoveredAt is never among them, so a posting stays under the day it was first
+// seen, and neither is dismissed, so a dismissed row is never resurrected. An empty
+// description, posted date, company or location keeps what is stored (a scraper that couldn't read a
+// posting's details still sends what it has, and should not erase what an earlier
+// run learnt). The apply type is always replaced, unknown included: nothing in a
+// refresh shows that how to apply is unchanged, so a stale Easy Apply is worse than
+// an honest unknown until the next full read.
+func refreshFields(in domain.DiscoveredJobInput, applyType string, appliedBefore bool) map[string]interface{} {
+	fields := map[string]interface{}{
+		"job_title":      in.JobTitle,
+		"job_url":        in.JobURL,
+		"apply_url":      in.ApplyURL,
+		"source":         in.Source,
+		"apply_type":     applyType,
+		"applied_before": appliedBefore,
+	}
+	if in.Description != "" {
+		fields["description"] = in.Description
+	}
+	if in.PostedDate != "" {
+		fields["posted_date"] = in.PostedDate
+	}
+	// The company is also what groups a role across boards (match_key), so a blank
+	// one would split it off from its other copies.
+	if in.CompanyName != "" {
+		fields["company_name"] = in.CompanyName
+	}
+	if in.Location != "" {
+		fields["location"] = in.Location
+	}
+	return fields
+}
+
+// refreshedAppliedBefore is the applied-before flag for a refresh of prev. refreshFields
+// keeps the stored company when the refresh has none, so the flag then follows the
+// company that stays, not the empty one that was sent.
+func refreshedAppliedBefore(applied map[string]bool, in domain.DiscoveredJobInput, prev domain.DiscoveredJob) bool {
+	company := in.CompanyName
+	if company == "" {
+		company = prev.CompanyName
+	}
+	return applied[normalizeCompany(company)]
+}
+
+// afterRefresh is prev as refreshFields left it, for the columns a later refresh in
+// the same batch reads: the company, which stays when the refresh sent none.
+func afterRefresh(prev domain.DiscoveredJob, in domain.DiscoveredJobInput) domain.DiscoveredJob {
+	if in.CompanyName != "" {
+		prev.CompanyName = in.CompanyName
+	}
+	return prev
 }

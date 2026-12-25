@@ -681,11 +681,13 @@ def tracker_token(cfg):
     import jwt  # imported lazily so --dry-run works without PyJWT installed
 
     now = int(time.time())
+    # No "iat": the tracker treats a token's issue time as when its holder signed in,
+    # and only a recent sign-in may register a passkey. A scraper's token is not a
+    # sign-in, so it carries no issue time, and can't be used to enrol one.
     return jwt.encode(
         {
             "user_id": cfg["tracker_user_id"],
             "email": cfg["tracker_email"],
-            "iat": now,
             "exp": now + 3600,
         },
         cfg["jwt_secret"],
@@ -726,8 +728,20 @@ def post_jobs_with_retry(cfg, jobs):
         time.sleep(delay)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect: following one would carry the bearer token elsewhere."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "tracker redirected to %s; not following" % newurl,
+                                     headers, fp)
+
+
+_TRACKER_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def post_jobs(cfg, jobs):
-    """Send the batch to the tracker. Returns its ingest result."""
+    """Send the batch to the tracker. Returns its ingest result. Redirects are
+    refused, so the token only ever goes to the configured tracker."""
     payload = json.dumps({"jobs": jobs}).encode()
     req = urllib.request.Request(
         cfg["tracker_url"].rstrip("/") + "/api/discovered-jobs",
@@ -738,7 +752,7 @@ def post_jobs(cfg, jobs):
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with _TRACKER_OPENER.open(req, timeout=30) as resp:
         body = json.load(resp)
     return body.get("data", {})
 
