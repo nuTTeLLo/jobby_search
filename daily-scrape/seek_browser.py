@@ -986,15 +986,8 @@ def main():
                     help="check the settings and an authenticated call to the tracker, then exit")
     args = ap.parse_args()
 
-    # Started by run.sh for live work, but no longer its child: the wrapper was killed,
-    # and the README's rollback steps may already have taken its pin for a stopped run.
-    # Such an orphan does nothing.
-    wrapper = os.environ.get("SEEK_WRAPPER_PID")
-    if wrapper and not args.dry_run and not args.check and str(os.getppid()) != wrapper:
-        print("FATAL: started by wrapper %s, which is gone; not running live" % wrapper, file=sys.stderr)
-        return 1
-    # The scrape's own pin, first of all, beside its wrapper's: if only the wrapper is
-    # killed from here on, this process still shows as running, to install.sh and to the
+    # The scrape's own pin first of all, beside its wrapper's: from here on, killing only
+    # the wrapper still leaves this process showing as running, to install.sh and to the
     # README's rollback steps.
     if not args.dry_run and not args.check:
         pins = os.path.expanduser("~/.local/share/jobsearch-seekscrape/pins")
@@ -1007,7 +1000,13 @@ def main():
         except OSError:
             print("FATAL: could not record this run's pin in %s; not running live" % pins, file=sys.stderr)
             return 1
-
+        # Then, with the pin in place, whether run.sh is still there: a wrapper killed
+        # before the pin went in may already have been taken for a stopped run. Such an
+        # orphan does nothing. (A run started directly, without run.sh, has no wrapper.)
+        wrapper = os.environ.get("SEEK_WRAPPER_PID")
+        if wrapper and str(os.getppid()) != wrapper:
+            print("FATAL: started by wrapper %s, which is gone; not running live" % wrapper, file=sys.stderr)
+            return 1
 
     try:
         cfg = bs.load_config(args.config)

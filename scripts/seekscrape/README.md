@@ -78,6 +78,7 @@ refresh sends them empty, which came in the same change. So:
   done
   ```
 
-  Wait until it prints nothing. A scrape whose wrapper was killed does no live work.
+  Wait until it prints nothing, then a minute more, for the tracker to finish writing
+  a batch it was already sent. A scrape whose wrapper was killed does no live work.
 - Before switching the job to another tracker, stop it the same way: a run waiting for
   its retry keeps the tracker it started with.

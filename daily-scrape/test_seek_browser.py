@@ -1110,7 +1110,7 @@ class ScrapeTest(unittest.TestCase):
                 mock.patch.object(sb, "ensure_browser") as start:
             self.assertEqual(sb.main(), 1)
         start.assert_not_called()
-        self.assertFalse(os.path.exists(os.path.join(env["HOME"], ".local/share/jobsearch-seekscrape/pins")))
+        # Its pin went in before the check (and atexit removes it when the process ends).
 
     def test_a_live_run_records_its_own_pin(self):
         home = tempfile.mkdtemp()
