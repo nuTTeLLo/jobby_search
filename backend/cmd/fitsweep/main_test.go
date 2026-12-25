@@ -65,3 +65,19 @@ func TestCheckClaudeToken(t *testing.T) {
 		t.Errorf("a set token should pass, got %v", err)
 	}
 }
+
+func TestCheckTrackerURL(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		"https://tracker.example.ts.net": true,
+		"http://localhost:8081":          true,
+		"http://127.0.0.1:8081":          true,
+		"http://tracker.example.ts.net":  false,
+		"http://job-tracker-backend":     false,
+		"ftp://tracker":                  false,
+		"not a url":                      false,
+	} {
+		if err := checkTrackerURL(raw); (err == nil) != ok {
+			t.Errorf("%s: got err=%v, want ok=%v", raw, err, ok)
+		}
+	}
+}

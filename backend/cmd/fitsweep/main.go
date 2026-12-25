@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -99,7 +100,26 @@ func loadConfig() (*config, error) {
 		sort.Strings(missing)
 		return nil, fmt.Errorf("missing %s", strings.Join(missing, ", "))
 	}
+	if err := checkTrackerURL(cfg.trackerURL); err != nil {
+		return nil, err
+	}
 	return cfg, nil
+}
+
+// checkTrackerURL refuses a tracker the session token would reach in the clear: it
+// must be https, unless it is this machine (local development).
+func checkTrackerURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("TRACKER_URL %q is not a URL", raw)
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if host := u.Hostname(); u.Scheme == "http" && (host == "localhost" || net.ParseIP(host).IsLoopback()) {
+		return nil
+	}
+	return fmt.Errorf("TRACKER_URL must be https (or http on localhost), got %q", raw)
 }
 
 func envOr(key, fallback string) string {
@@ -394,7 +414,14 @@ func newTrackerClient(cfg *config) (*trackerClient, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mint tracker token: %w", err)
 	}
-	return &trackerClient{baseURL: cfg.trackerURL, token: token, http: &http.Client{Timeout: 30 * time.Second}}, nil
+	// Redirects are refused: following one would carry the token elsewhere.
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return fmt.Errorf("tracker redirected to %s; not following", req.URL)
+		},
+	}
+	return &trackerClient{baseURL: cfg.trackerURL, token: token, http: client}, nil
 }
 
 // do sends body (if any) as JSON and decodes the response's data into out (if
