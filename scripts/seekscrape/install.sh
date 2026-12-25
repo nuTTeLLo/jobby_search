@@ -48,32 +48,22 @@ done
 python="$(command -v python3)"
 mkdir -p "$app/releases" "$logs" "$HOME/.local/bin" "$(dirname "$plist")"
 
-# One install at a time (mkdir is atomic). The lock holds its installer's pid. A lock
-# whose pid is gone (an install killed before its trap ran) is taken over, through a
-# second atomic mkdir per dead pid, so only one installer can win it. A lock with no pid
-# yet is one being created, so it counts as held. Only its owner removes the lock.
-lock="$app/.install-lock"
-if ! mkdir "$lock" 2>/dev/null; then
-    holder="$(cat "$lock/pid" 2>/dev/null || true)"
-    if [ -z "$holder" ] || kill -0 "$holder" 2>/dev/null; then
-        echo "Another install${holder:+ (pid $holder)} is running." >&2
-        exit 1
-    fi
-    if ! mkdir "$lock.takeover.$holder" 2>/dev/null; then
-        echo "Another install is taking over the stale lock." >&2
-        exit 1
-    fi
-    echo "Taking over a stale install lock (pid $holder is gone)." >&2
-    rm -rf "$lock"
-    if ! mkdir "$lock" 2>/dev/null; then
-        rmdir "$lock.takeover.$holder" 2>/dev/null
-        echo "Another install took the lock first." >&2
-        exit 1
-    fi
-    rmdir "$lock.takeover.$holder" 2>/dev/null
+# One install at a time. The rest of this script runs under a lock the OS holds for a
+# process (an flock), so an install that is killed, at any point, releases it: there's
+# nothing to leave behind or to take over.
+if [ -z "${SEEKSCRAPE_INSTALL_LOCKED:-}" ]; then
+    rm -rf "$app/.install-lock" "$app".install-lock.takeover.* 2>/dev/null  # the old mkdir lock
+    exec "$python" -c '
+import fcntl, os, subprocess, sys
+lock = open(sys.argv[1], "w")
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("Another install is running.")
+os.environ["SEEKSCRAPE_INSTALL_LOCKED"] = "1"
+sys.exit(subprocess.call(["bash"] + sys.argv[2:]))  # the lock is held until this exits
+' "$app/.install.lock" "$0" "$@"
 fi
-echo $$ > "$lock/pid"
-trap '[ "$(cat "$lock/pid" 2>/dev/null)" = "$$" ] && rm -rf "$lock"' EXIT
 
 # Dependencies are only added, never upgraded, so an install can't change what the
 # installed release runs on.

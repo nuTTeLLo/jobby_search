@@ -81,4 +81,6 @@ refresh sends them empty, which came in the same change. So:
   Wait until it prints nothing, then a minute more, for the tracker to finish writing
   a batch it was already sent. A scrape whose wrapper was killed does no live work.
 - Before switching the job to another tracker, stop it the same way: a run waiting for
-  its retry keeps the tracker it started with.
+  its retry keeps the tracker it started with. The fit sweep reads the same settings
+  file, so stop it too (`launchctl bootout gui/$(id -u)/com.jobbysearch.fitsweep`) and
+  make sure it isn't mid-run, then start both again once the settings are changed.
