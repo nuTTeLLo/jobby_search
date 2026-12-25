@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"job-tracker-backend/internal/auth"
 	"job-tracker-backend/internal/domain"
 	"job-tracker-backend/internal/fit"
 
@@ -381,10 +382,13 @@ type trackerClient struct {
 
 func newTrackerClient(cfg *config) (*trackerClient, error) {
 	now := time.Now()
+	// A scraper-scoped token: it may call only the routes the sweep needs (see
+	// middleware.ScopeAllows), and has no issue time, so it never counts as a recent
+	// sign-in and can't be used to register a passkey.
 	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 		"user_id": cfg.userID,
 		"email":   cfg.email,
-		"iat":     now.Unix(),
+		"scope":   auth.ScopeScraper,
 		"exp":     now.Add(2 * time.Hour).Unix(),
 	}).SignedString([]byte(cfg.jwtSecret))
 	if err != nil {

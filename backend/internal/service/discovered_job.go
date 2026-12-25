@@ -210,6 +210,9 @@ func (s *DiscoveredJobService) Dismiss(userID, id string) (*domain.DiscoveredJob
 // (user_id, external_id) is what makes a re-run idempotent, so a scraper needs no
 // local de-duplication state of its own.
 func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIngestInput) (*domain.DiscoveredIngestResult, error) {
+	// When this request arrived: each row it writes records it, and a refresh only
+	// applies over an older one (see RefreshIfNewer).
+	now := time.Now()
 	if input == nil || len(input.Jobs) == 0 {
 		pruned, err := s.repo.PruneOlderThan(userID, s.retentionCutoff())
 		if err != nil {
@@ -243,7 +246,6 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 	}
 
 	result := &domain.DiscoveredIngestResult{Received: len(input.Jobs)}
-	now := time.Now()
 
 	for _, in := range input.Jobs {
 		if in.ExternalID == "" || in.JobTitle == "" {
@@ -261,18 +263,20 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 		fit := newFitAssessment(in.Fit, now)
 
 		if prev, ok := existing[in.ExternalID]; ok {
-			fields := refreshFields(in, applyType, refreshedAppliedBefore(applied, in, prev))
+			fields := refreshFields(in, applyType, appliedBefore)
 			// An unscored re-scrape keeps the existing assessment.
 			if fit != nil {
 				fit.addColumns(fields)
 			}
-			if err := s.repo.UpdateFields(prev.ID, fields); err != nil {
+			// A later request may already have written this posting; then this older
+			// one changes nothing.
+			wrote, err := s.repo.RefreshIfNewer(prev.ID, now, fields)
+			if err != nil {
 				return nil, err
 			}
-			// A later entry for the same posting in this batch sees what was just
-			// stored, not the row as it was before the batch.
-			existing[in.ExternalID] = afterRefresh(prev, in)
-			result.Updated++
+			if wrote {
+				result.Updated++
+			}
 			continue
 		}
 
@@ -290,6 +294,7 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 			AppliedBefore: appliedBefore,
 			Description:   in.Description,
 			DiscoveredAt:  now,
+			RefreshedAt:   &now,
 		}
 		if fit != nil {
 			fit.applyTo(job)
@@ -319,12 +324,11 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 // an honest unknown until the next full read.
 func refreshFields(in domain.DiscoveredJobInput, applyType string, appliedBefore bool) map[string]interface{} {
 	fields := map[string]interface{}{
-		"job_title":      in.JobTitle,
-		"job_url":        in.JobURL,
-		"apply_url":      in.ApplyURL,
-		"source":         in.Source,
-		"apply_type":     applyType,
-		"applied_before": appliedBefore,
+		"job_title":  in.JobTitle,
+		"job_url":    in.JobURL,
+		"apply_url":  in.ApplyURL,
+		"source":     in.Source,
+		"apply_type": applyType,
 	}
 	if in.Description != "" {
 		fields["description"] = in.Description
@@ -334,31 +338,14 @@ func refreshFields(in domain.DiscoveredJobInput, applyType string, appliedBefore
 	}
 	// The company is also what groups a role across boards (match_key), so a blank
 	// one would split it off from its other copies.
+	// The applied-before flag belongs to the company: a refresh without one keeps the
+	// stored company, and with it the flag worked out for that company.
 	if in.CompanyName != "" {
 		fields["company_name"] = in.CompanyName
+		fields["applied_before"] = appliedBefore
 	}
 	if in.Location != "" {
 		fields["location"] = in.Location
 	}
 	return fields
-}
-
-// refreshedAppliedBefore is the applied-before flag for a refresh of prev. refreshFields
-// keeps the stored company when the refresh has none, so the flag then follows the
-// company that stays, not the empty one that was sent.
-func refreshedAppliedBefore(applied map[string]bool, in domain.DiscoveredJobInput, prev domain.DiscoveredJob) bool {
-	company := in.CompanyName
-	if company == "" {
-		company = prev.CompanyName
-	}
-	return applied[normalizeCompany(company)]
-}
-
-// afterRefresh is prev as refreshFields left it, for the columns a later refresh in
-// the same batch reads: the company, which stays when the refresh sent none.
-func afterRefresh(prev domain.DiscoveredJob, in domain.DiscoveredJobInput) domain.DiscoveredJob {
-	if in.CompanyName != "" {
-		prev.CompanyName = in.CompanyName
-	}
-	return prev
 }

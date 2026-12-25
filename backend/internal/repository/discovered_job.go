@@ -92,6 +92,17 @@ func (r *DiscoveredJobRepository) UpdateFields(id string, fields map[string]inte
 	return r.db.Model(&domain.DiscoveredJob{}).Where("id = ?", id).Updates(fields).Error
 }
 
+// RefreshIfNewer applies a refresh to a posting only if no later request has written
+// it (refreshed_at is unset or not after receivedAt), and records receivedAt. Whether
+// it applied.
+func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time, fields map[string]interface{}) (bool, error) {
+	fields["refreshed_at"] = receivedAt
+	result := r.db.Model(&domain.DiscoveredJob{}).
+		Where("id = ? AND (refreshed_at IS NULL OR refreshed_at <= ?)", id, receivedAt).
+		Updates(fields)
+	return result.RowsAffected > 0, result.Error
+}
+
 func (r *DiscoveredJobRepository) Dismiss(id, userID string) (*domain.DiscoveredJob, error) {
 	result := r.db.Model(&domain.DiscoveredJob{}).
 		Where("id = ? AND user_id = ?", id, userID).

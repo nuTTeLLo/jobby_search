@@ -200,6 +200,14 @@ Supports SSE and Stdio transports. SSE enabled by default (`ENABLE_SSE=1`).
 Sign-in is OAuth only (Google, GitHub); there are no passwords. A successful sign-in
 ends in the same HS256 JWT (`user_id`, `email`) as before, so anything that mints its
 own token from `JWT_SECRET` (the board scrape, the job-search sweeps) is unaffected.
+The board scrape, the Seek browser scrape and the fit sweep mint theirs with
+`scope: scraper` and no `iat`: the middleware then lets them call only
+`GET /api/auth/me`, `POST /api/discovered-jobs`, `GET /api/discovered-jobs/unscored`,
+`PUT /api/discovered-jobs/:id/fit` and `GET /api/profile`, and with no issue time they
+never count as a recent sign-in, so they can't register a passkey. The job-search
+sweeps mint unscoped tokens, as they update job statuses. A refresh of a discovered
+posting only applies over an older one (`refreshed_at`, the time its request arrived),
+so a request that finishes late can't undo a newer one.
 A provider's verified emails (GitHub: all of them, primary first) are checked against
 `ALLOWED_EMAILS` and matched to an existing user by email. Gmail aliases fold into the
 base inbox first (`nuttello+dev@gmail.com` → `nuttello@gmail.com`).
