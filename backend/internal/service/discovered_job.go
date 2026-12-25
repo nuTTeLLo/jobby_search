@@ -209,10 +209,10 @@ func (s *DiscoveredJobService) Dismiss(userID, id string) (*domain.DiscoveredJob
 // Ingest upserts a scrape run and then enforces the retention window. Upserting on
 // (user_id, external_id) is what makes a re-run idempotent, so a scraper needs no
 // local de-duplication state of its own.
-func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIngestInput) (*domain.DiscoveredIngestResult, error) {
-	// When this request arrived: each row it writes records it, and a refresh only
-	// applies over an older one (see RefreshIfNewer).
-	now := time.Now()
+// Ingest stores a batch. receivedAt is when its request arrived: each row it writes
+// records it, and a refresh only applies over an older one (see RefreshIfNewer).
+func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIngestInput, receivedAt time.Time) (*domain.DiscoveredIngestResult, error) {
+	now := receivedAt
 	if input == nil || len(input.Jobs) == 0 {
 		pruned, err := s.repo.PruneOlderThan(userID, s.retentionCutoff())
 		if err != nil {
