@@ -87,6 +87,15 @@ func (r *DiscoveredJobRepository) Create(job *domain.DiscoveredJob) error {
 	return r.db.Create(job).Error
 }
 
+// SetAppliedBeforeIfCompany sets a posting's applied-before flag, but only while its
+// stored company is still company, the one the flag was worked out for: a concurrent
+// refresh that changed the company leaves the flag to that refresh.
+func (r *DiscoveredJobRepository) SetAppliedBeforeIfCompany(id, company string, applied bool) error {
+	return r.db.Model(&domain.DiscoveredJob{}).
+		Where("id = ? AND company_name = ?", id, company).
+		Update("applied_before", applied).Error
+}
+
 // CreateIfAbsent inserts job unless its (user, external id) is already stored, as when
 // a concurrent request inserted it first. Then it returns that row instead, for the
 // caller to refresh, and created is false.

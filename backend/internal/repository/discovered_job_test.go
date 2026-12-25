@@ -101,3 +101,32 @@ func TestCreateIfAbsentReturnsTheRowAConcurrentRequestStored(t *testing.T) {
 		t.Fatalf("second insert: created=%v stored=%v err=%v", created, stored, err)
 	}
 }
+
+func TestSetAppliedBeforeIfCompanyOnlyWhileTheCompanyStays(t *testing.T) {
+	db := testDB(t)
+	repo := NewDiscoveredJobRepository(db)
+	job := &domain.DiscoveredJob{UserID: "u", ExternalID: "seek-applied-test", JobTitle: "Engineer",
+		CompanyName: "Acme", AppliedBefore: true, DiscoveredAt: time.Now()}
+	if err := db.Create(job).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&domain.DiscoveredJob{}, "id = ?", job.ID) })
+	var stored domain.DiscoveredJob
+	// The application to Acme was removed: the flag is cleared.
+	if err := repo.SetAppliedBeforeIfCompany(job.ID, "Acme", false); err != nil {
+		t.Fatal(err)
+	}
+	db.First(&stored, "id = ?", job.ID)
+	if stored.AppliedBefore {
+		t.Error("the flag should follow Acme's history")
+	}
+	// A concurrent refresh moved it to Globex: a flag worked out for Acme isn't stored.
+	db.Model(&domain.DiscoveredJob{}).Where("id = ?", job.ID).Update("company_name", "Globex")
+	if err := repo.SetAppliedBeforeIfCompany(job.ID, "Acme", true); err != nil {
+		t.Fatal(err)
+	}
+	db.First(&stored, "id = ?", job.ID)
+	if stored.AppliedBefore {
+		t.Error("Acme's flag must not land on Globex")
+	}
+}

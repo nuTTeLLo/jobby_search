@@ -263,7 +263,7 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 		fit := newFitAssessment(in.Fit, now)
 
 		complete := in.Description != ""
-		refresh := func(id string) error {
+		refresh := func(prev domain.DiscoveredJob) error {
 			fields := refreshFields(in, applyType, appliedBefore)
 			// An unscored re-scrape keeps the existing assessment.
 			if fit != nil {
@@ -271,15 +271,23 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 			}
 			// A later complete refresh may already have written this posting; then
 			// this older one changes nothing.
-			wrote, err := s.repo.RefreshIfNewer(id, now, fields, complete)
-			if err == nil && wrote {
-				result.Updated++
+			wrote, err := s.repo.RefreshIfNewer(prev.ID, now, fields, complete)
+			if err != nil || !wrote {
+				return err
 			}
-			return err
+			result.Updated++
+			// Without a company, the stored one stays: its flag is worked out again
+			// (an application to it may have been added or removed since) and stored
+			// only while the posting still names that company.
+			if in.CompanyName == "" && prev.CompanyName != "" {
+				return s.repo.SetAppliedBeforeIfCompany(prev.ID, prev.CompanyName,
+					applied[normalizeCompany(prev.CompanyName)])
+			}
+			return nil
 		}
 
 		if prev, ok := existing[in.ExternalID]; ok {
-			if err := refresh(prev.ID); err != nil {
+			if err := refresh(prev); err != nil {
 				return nil, err
 			}
 			continue
@@ -314,7 +322,7 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 		existing[in.ExternalID] = *stored
 		if !created {
 			// A concurrent request stored it first: this one is a refresh of that row.
-			if err := refresh(stored.ID); err != nil {
+			if err := refresh(*stored); err != nil {
 				return nil, err
 			}
 			continue
