@@ -281,7 +281,7 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 			// only while the posting still names that company.
 			if in.CompanyName == "" && prev.CompanyName != "" {
 				return s.repo.SetAppliedBeforeIfCompany(prev.ID, prev.CompanyName,
-					applied[normalizeCompany(prev.CompanyName)])
+					applied[normalizeCompany(prev.CompanyName)], now)
 			}
 			return nil
 		}

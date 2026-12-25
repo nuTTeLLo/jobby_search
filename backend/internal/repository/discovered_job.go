@@ -88,11 +88,12 @@ func (r *DiscoveredJobRepository) Create(job *domain.DiscoveredJob) error {
 }
 
 // SetAppliedBeforeIfCompany sets a posting's applied-before flag, but only while its
-// stored company is still company, the one the flag was worked out for: a concurrent
-// refresh that changed the company leaves the flag to that refresh.
-func (r *DiscoveredJobRepository) SetAppliedBeforeIfCompany(id, company string, applied bool) error {
+// stored company is still company, the one the flag was worked out for, and no
+// complete refresh newer than receivedAt has written it: either would have set the
+// flag itself, from fresher application history.
+func (r *DiscoveredJobRepository) SetAppliedBeforeIfCompany(id, company string, applied bool, receivedAt time.Time) error {
 	return r.db.Model(&domain.DiscoveredJob{}).
-		Where("id = ? AND company_name = ?", id, company).
+		Where("id = ? AND company_name = ? AND (refreshed_at IS NULL OR refreshed_at <= ?)", id, company, receivedAt).
 		Update("applied_before", applied).Error
 }
 

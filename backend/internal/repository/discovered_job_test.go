@@ -113,7 +113,7 @@ func TestSetAppliedBeforeIfCompanyOnlyWhileTheCompanyStays(t *testing.T) {
 	t.Cleanup(func() { db.Unscoped().Delete(&domain.DiscoveredJob{}, "id = ?", job.ID) })
 	var stored domain.DiscoveredJob
 	// The application to Acme was removed: the flag is cleared.
-	if err := repo.SetAppliedBeforeIfCompany(job.ID, "Acme", false); err != nil {
+	if err := repo.SetAppliedBeforeIfCompany(job.ID, "Acme", false, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	db.First(&stored, "id = ?", job.ID)
@@ -122,11 +122,22 @@ func TestSetAppliedBeforeIfCompanyOnlyWhileTheCompanyStays(t *testing.T) {
 	}
 	// A concurrent refresh moved it to Globex: a flag worked out for Acme isn't stored.
 	db.Model(&domain.DiscoveredJob{}).Where("id = ?", job.ID).Update("company_name", "Globex")
-	if err := repo.SetAppliedBeforeIfCompany(job.ID, "Acme", true); err != nil {
+	if err := repo.SetAppliedBeforeIfCompany(job.ID, "Acme", true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	db.First(&stored, "id = ?", job.ID)
 	if stored.AppliedBefore {
 		t.Error("Acme's flag must not land on Globex")
+	}
+	// Back on Acme, with a complete refresh newer than this request: its flag stands.
+	newer := time.Now().UTC()
+	db.Model(&domain.DiscoveredJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
+		"company_name": "Acme", "applied_before": false, "refreshed_at": newer})
+	if err := repo.SetAppliedBeforeIfCompany(job.ID, "Acme", true, newer.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	db.First(&stored, "id = ?", job.ID)
+	if stored.AppliedBefore {
+		t.Error("an older request's flag must not undo a newer complete refresh's")
 	}
 }

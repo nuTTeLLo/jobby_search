@@ -41,6 +41,16 @@ if [ ${#blank[@]} -gt 0 ]; then
     echo "Set ${blank[*]} in $config, then run this again." >&2
     exit 1
 fi
+# The sweep refuses a tracker it would send its token to in the clear (https only, or
+# http on this machine), so refuse to install over a working sweep with one.
+tracker_url="$(sed -n 's/^TRACKER_URL=//p' "$config" | tail -1 | tr -d "\"'")"
+case "$tracker_url" in
+    https://*) ;;
+    http://localhost | http://localhost[:/]* | http://127.* | http://\[::1\]*) ;;
+    *)
+        echo "TRACKER_URL in $config must be https (or http on localhost); the sweep would refuse $tracker_url." >&2
+        exit 1 ;;
+esac
 
 echo "Building fitsweep..."
 (cd "$repo/backend" && go build -o "$HOME/.local/bin/fitsweep.new" ./cmd/fitsweep)
