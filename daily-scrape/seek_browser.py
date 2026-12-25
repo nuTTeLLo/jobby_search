@@ -986,6 +986,29 @@ def main():
                     help="check the settings and an authenticated call to the tracker, then exit")
     args = ap.parse_args()
 
+    # Started by run.sh for live work, but no longer its child: the wrapper was killed,
+    # and the README's rollback steps may already have taken its pin for a stopped run.
+    # Such an orphan does nothing.
+    wrapper = os.environ.get("SEEK_WRAPPER_PID")
+    if wrapper and not args.dry_run and not args.check and str(os.getppid()) != wrapper:
+        print("FATAL: started by wrapper %s, which is gone; not running live" % wrapper, file=sys.stderr)
+        return 1
+    # The scrape's own pin, first of all, beside its wrapper's: if only the wrapper is
+    # killed from here on, this process still shows as running, to install.sh and to the
+    # README's rollback steps.
+    if not args.dry_run and not args.check:
+        pins = os.path.expanduser("~/.local/share/jobsearch-seekscrape/pins")
+        own_pin = os.path.join(pins, "py-%d" % os.getpid())
+        try:
+            os.makedirs(pins, exist_ok=True)
+            with open(own_pin, "w") as fh:
+                fh.write(bs.SCRIPT_DIR + "\n")
+            atexit.register(lambda: os.path.exists(own_pin) and os.remove(own_pin))
+        except OSError:
+            print("FATAL: could not record this run's pin in %s; not running live" % pins, file=sys.stderr)
+            return 1
+
+
     try:
         cfg = bs.load_config(args.config)
     except (OSError, ValueError) as exc:
@@ -1023,19 +1046,6 @@ def main():
     if os.environ.get("SEEK_PIN_FAILED") and not args.dry_run:
         return fail("could not record this run's pin in ~/.local/share/jobsearch-seekscrape/pins; "
                     "not running live")
-
-    # The scrape's own pin, beside its wrapper's: if only the wrapper is killed, this
-    # process still shows as running, to install.sh and to the README's rollback steps.
-    if not args.dry_run:
-        pins = os.path.expanduser("~/.local/share/jobsearch-seekscrape/pins")
-        own_pin = os.path.join(pins, "py-%d" % os.getpid())
-        try:
-            os.makedirs(pins, exist_ok=True)
-            with open(own_pin, "w") as fh:
-                fh.write(bs.SCRIPT_DIR + "\n")
-            atexit.register(lambda: os.path.exists(own_pin) and os.remove(own_pin))
-        except OSError:
-            return fail("could not record this run's pin in %s; not running live" % pins)
 
     # One run at a time: two would share, and fight over, the browser's tab.
     lock_path = os.path.join(os.path.expanduser("~/.local/state"), "jobsearch-seekscrape.lock")

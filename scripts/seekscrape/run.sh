@@ -71,7 +71,8 @@ scrape() {
     echo "=== seek scrape $(date '+%Y-%m-%d %H:%M %Z')${1:+ ($1)}"
     shift
     [ -d "$code" ] && touch "$code"
-    "$app/venv/bin/python" "$code/seek_browser.py" --config "$code/config.json" "$@"
+    # The scrape checks it is still this wrapper's child before any live work.
+    SEEK_WRAPPER_PID=$$ "$app/venv/bin/python" "$code/seek_browser.py" --config "$code/config.json" "$@"
 }
 
 # launchd has no retry of its own (the CronJob it replaces does), so a failed run

@@ -808,7 +808,7 @@ class ScrapeTest(unittest.TestCase):
         self.assertEqual(sb.fetch_job_with_retry(browser, "1"), job)
 
     def test_the_cluster_tracker_default_is_not_used_from_the_mac(self):
-        env = {"TRACKER_USER_ID": "u", "TRACKER_EMAIL": "e", "JWT_SECRET": "s", "TRACKER_URL": ""}
+        env = {"TRACKER_USER_ID": "u", "TRACKER_EMAIL": "e", "JWT_SECRET": "s", "TRACKER_URL": "", "HOME": tempfile.mkdtemp()}
         with mock.patch.dict(sb.os.environ, env), mock.patch.object(sb.sys, "argv", ["seek_browser.py"]), \
                 mock.patch.object(bs, "send_telegram") as send, mock.patch.object(sb, "find_browser") as find:
             self.assertEqual(sb.main(), 1)
@@ -816,7 +816,7 @@ class ScrapeTest(unittest.TestCase):
         self.assertIn("TRACKER_URL", send.call_args[0][1])
 
     def test_the_mac_tracker_url_must_be_https(self):
-        env = {"TRACKER_USER_ID": "u", "TRACKER_EMAIL": "e", "JWT_SECRET": "s", "TRACKER_URL": "http://tracker"}
+        env = {"TRACKER_USER_ID": "u", "TRACKER_EMAIL": "e", "JWT_SECRET": "s", "TRACKER_URL": "http://tracker", "HOME": tempfile.mkdtemp()}
         with mock.patch.dict(sb.os.environ, env), mock.patch.object(sb.sys, "argv", ["seek_browser.py"]), \
                 mock.patch.object(bs, "send_telegram") as send, mock.patch.object(sb, "find_browser") as find:
             self.assertEqual(sb.main(), 1)
@@ -1097,12 +1097,20 @@ class ScrapeTest(unittest.TestCase):
 
     def test_without_its_pin_a_live_run_does_nothing(self):
         env = {"TRACKER_URL": "https://t", "TRACKER_USER_ID": "u", "TRACKER_EMAIL": "e", "JWT_SECRET": "s",
-               "SEEK_PIN_FAILED": "1"}
+               "SEEK_PIN_FAILED": "1", "HOME": tempfile.mkdtemp()}
         with mock.patch.dict(sb.os.environ, env), mock.patch.object(sb.sys, "argv", ["seek_browser.py"]), \
                 mock.patch.object(bs, "send_telegram") as send, mock.patch.object(sb, "ensure_browser") as start:
             self.assertEqual(sb.main(), 1)
         start.assert_not_called()
         self.assertIn("pin", send.call_args[0][1])
+
+    def test_an_orphaned_live_run_does_nothing(self):
+        env = {"HOME": tempfile.mkdtemp(), "SEEK_WRAPPER_PID": "1"}  # not this process's parent
+        with mock.patch.dict(sb.os.environ, env), mock.patch.object(sb.sys, "argv", ["seek_browser.py"]), \
+                mock.patch.object(sb, "ensure_browser") as start:
+            self.assertEqual(sb.main(), 1)
+        start.assert_not_called()
+        self.assertFalse(os.path.exists(os.path.join(env["HOME"], ".local/share/jobsearch-seekscrape/pins")))
 
     def test_a_live_run_records_its_own_pin(self):
         home = tempfile.mkdtemp()

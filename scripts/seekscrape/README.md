@@ -64,8 +64,20 @@ refresh sends them empty, which came in the same change. So:
 - Deploy the backend from that change before installing this job.
 - To roll back only the backend, first stop this job
   (`launchctl bootout gui/$(id -u)/com.jobbysearch.seekscrape`), wait until no run is
-  in progress (`~/.local/share/jobsearch-seekscrape/pins` is empty), and don't start
-  one by hand until the backend is back: an older tracker overwrites a stored date,
-  company and location with the blanks a card-only refresh sends.
+  in progress, and don't start one by hand until the backend is back: an older tracker
+  overwrites a stored date, company and location with the blanks a card-only refresh
+  sends. Each file in `~/.local/share/jobsearch-seekscrape/pins` is named after a running
+  process (`<pid>`, or `py-<pid>` for the scrape itself). A killed process can leave its
+  pin behind, so check them rather than waiting for the folder to empty:
+
+  ```sh
+  for p in ~/.local/share/jobsearch-seekscrape/pins/*; do
+      [ -e "$p" ] || continue
+      pid=$(basename "$p" | sed 's/^py-//')
+      if kill -0 "$pid" 2>/dev/null; then echo "running: $pid"; else rm -f "$p"; fi
+  done
+  ```
+
+  Wait until it prints nothing. A scrape whose wrapper was killed does no live work.
 - Before switching the job to another tracker, stop it the same way: a run waiting for
   its retry keeps the tracker it started with.
