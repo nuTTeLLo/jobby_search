@@ -2,6 +2,8 @@
 
 import io
 import json
+import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -1101,6 +1103,22 @@ class ScrapeTest(unittest.TestCase):
             self.assertEqual(sb.main(), 1)
         start.assert_not_called()
         self.assertIn("pin", send.call_args[0][1])
+
+    def test_a_live_run_records_its_own_pin(self):
+        home = tempfile.mkdtemp()
+        seen = {}
+
+        def ensure(session, label):
+            seen["pins"] = os.listdir(os.path.join(home, ".local/share/jobsearch-seekscrape/pins"))
+            raise sb.BrowserError("stop here")
+
+        env = {"HOME": home, "TRACKER_URL": "https://t", "TRACKER_USER_ID": "u", "TRACKER_EMAIL": "e",
+               "JWT_SECRET": "s", "SEEK_PIN_FAILED": ""}
+        with mock.patch.dict(sb.os.environ, env), mock.patch.object(sb.sys, "argv", ["seek_browser.py"]), \
+                mock.patch.object(bs, "send_telegram"), mock.patch.object(sb, "ensure_browser", ensure), \
+                mock.patch.object(sb.atexit, "register"):
+            sb.main()
+        self.assertEqual(seen["pins"], ["py-%d" % os.getpid()])
 
     def test_an_error_status_fails_the_search(self):
         local = sb.search_url(self.CFG, bs.Search("Software Engineer", "Software Engineer", bs.SCOPE_LOCAL))

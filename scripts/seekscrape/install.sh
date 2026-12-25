@@ -48,21 +48,32 @@ done
 python="$(command -v python3)"
 mkdir -p "$app/releases" "$logs" "$HOME/.local/bin" "$(dirname "$plist")"
 
-# One install at a time (mkdir is atomic). The lock holds its installer's pid, so a
-# lock left by a killed install (its pid gone) is taken over, not left blocking.
+# One install at a time (mkdir is atomic). The lock holds its installer's pid. A lock
+# whose pid is gone (an install killed before its trap ran) is taken over, through a
+# second atomic mkdir per dead pid, so only one installer can win it. A lock with no pid
+# yet is one being created, so it counts as held. Only its owner removes the lock.
 lock="$app/.install-lock"
 if ! mkdir "$lock" 2>/dev/null; then
     holder="$(cat "$lock/pid" 2>/dev/null || true)"
-    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
-        echo "Another install (pid $holder) is running." >&2
+    if [ -z "$holder" ] || kill -0 "$holder" 2>/dev/null; then
+        echo "Another install${holder:+ (pid $holder)} is running." >&2
         exit 1
     fi
-    echo "Taking over a stale install lock (pid ${holder:-unknown} is gone)." >&2
+    if ! mkdir "$lock.takeover.$holder" 2>/dev/null; then
+        echo "Another install is taking over the stale lock." >&2
+        exit 1
+    fi
+    echo "Taking over a stale install lock (pid $holder is gone)." >&2
     rm -rf "$lock"
-    mkdir "$lock" 2>/dev/null || { echo "Another install took the lock first." >&2; exit 1; }
+    if ! mkdir "$lock" 2>/dev/null; then
+        rmdir "$lock.takeover.$holder" 2>/dev/null
+        echo "Another install took the lock first." >&2
+        exit 1
+    fi
+    rmdir "$lock.takeover.$holder" 2>/dev/null
 fi
 echo $$ > "$lock/pid"
-trap 'rm -rf "$lock"' EXIT
+trap '[ "$(cat "$lock/pid" 2>/dev/null)" = "$$" ] && rm -rf "$lock"' EXIT
 
 # Dependencies are only added, never upgraded, so an install can't change what the
 # installed release runs on.
@@ -101,7 +112,8 @@ rm -rf "$app/__pycache__" "$app/next"
 pinned=""
 for pinfile in "$app"/pins/*; do
     [ -f "$pinfile" ] || continue
-    if kill -0 "$(basename "$pinfile")" 2>/dev/null; then
+    # <pid> is a wrapper's pin, py-<pid> its scrape's own.
+    if kill -0 "$(basename "$pinfile" | sed 's/^py-//')" 2>/dev/null; then
         pinned="$pinned|$(cat "$pinfile")|"
     else
         rm -f "$pinfile"  # its wrapper is gone

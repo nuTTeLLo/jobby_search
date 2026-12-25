@@ -19,6 +19,7 @@ no results ends the run with a Telegram warning.
 """
 
 import argparse
+import atexit
 import email.utils
 import fcntl
 import json
@@ -1022,6 +1023,19 @@ def main():
     if os.environ.get("SEEK_PIN_FAILED") and not args.dry_run:
         return fail("could not record this run's pin in ~/.local/share/jobsearch-seekscrape/pins; "
                     "not running live")
+
+    # The scrape's own pin, beside its wrapper's: if only the wrapper is killed, this
+    # process still shows as running, to install.sh and to the README's rollback steps.
+    if not args.dry_run:
+        pins = os.path.expanduser("~/.local/share/jobsearch-seekscrape/pins")
+        own_pin = os.path.join(pins, "py-%d" % os.getpid())
+        try:
+            os.makedirs(pins, exist_ok=True)
+            with open(own_pin, "w") as fh:
+                fh.write(bs.SCRIPT_DIR + "\n")
+            atexit.register(lambda: os.path.exists(own_pin) and os.remove(own_pin))
+        except OSError:
+            return fail("could not record this run's pin in %s; not running live" % pins)
 
     # One run at a time: two would share, and fight over, the browser's tab.
     lock_path = os.path.join(os.path.expanduser("~/.local/state"), "jobsearch-seekscrape.lock")
