@@ -681,11 +681,13 @@ def tracker_token(cfg):
     import jwt  # imported lazily so --dry-run works without PyJWT installed
 
     now = int(time.time())
+    # No "iat": the tracker treats a token's issue time as when its holder signed in,
+    # and only a recent sign-in may register a passkey. A scraper's token is not a
+    # sign-in, so it carries no issue time, and can't be used to enrol one.
     return jwt.encode(
         {
             "user_id": cfg["tracker_user_id"],
             "email": cfg["tracker_email"],
-            "iat": now,
             "exp": now + 3600,
         },
         cfg["jwt_secret"],

@@ -1104,6 +1104,24 @@ class ScrapeTest(unittest.TestCase):
         start.assert_not_called()
         self.assertIn("pin", send.call_args[0][1])
 
+    def test_a_pin_that_cannot_be_written_is_reported(self):
+        home = tempfile.mkdtemp()
+        open(os.path.join(home, ".local"), "w").close()  # a file where the folder would go
+        env = {"HOME": home, "TRACKER_URL": "https://t", "TRACKER_USER_ID": "u", "TRACKER_EMAIL": "e",
+               "JWT_SECRET": "s", "SEEK_PIN_FAILED": ""}
+        with mock.patch.dict(sb.os.environ, env), mock.patch.object(sb.sys, "argv", ["seek_browser.py"]), \
+                mock.patch.object(bs, "send_telegram") as send, mock.patch.object(sb, "ensure_browser") as start:
+            self.assertEqual(sb.main(), 1)
+        start.assert_not_called()
+        self.assertIn("pin", send.call_args[0][1])
+
+    def test_scraper_tokens_carry_no_issue_time(self):
+        import jwt
+        token = bs.tracker_token({"tracker_user_id": "u", "tracker_email": "e", "jwt_secret": "s" * 32})
+        claims = jwt.decode(token, "s" * 32, algorithms=["HS256"])
+        self.assertNotIn("iat", claims)
+        self.assertIn("exp", claims)
+
     def test_an_orphaned_live_run_does_nothing(self):
         env = {"HOME": tempfile.mkdtemp(), "SEEK_WRAPPER_PID": "1"}  # not this process's parent
         with mock.patch.dict(sb.os.environ, env), mock.patch.object(sb.sys, "argv", ["seek_browser.py"]), \

@@ -998,8 +998,8 @@ def main():
                 fh.write(bs.SCRIPT_DIR + "\n")
             atexit.register(lambda: os.path.exists(own_pin) and os.remove(own_pin))
         except OSError:
-            print("FATAL: could not record this run's pin in %s; not running live" % pins, file=sys.stderr)
-            return 1
+            # No live work without it; reported on Telegram once the config is loaded.
+            os.environ["SEEK_PIN_FAILED"] = "1"
         # Then, with the pin in place, whether run.sh is still there: a wrapper killed
         # before the pin went in may already have been taken for a stopped run. Such an
         # orphan does nothing. (A run started directly, without run.sh, has no wrapper.)
