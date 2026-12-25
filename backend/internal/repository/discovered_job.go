@@ -7,6 +7,7 @@ import (
 	appErrors "job-tracker-backend/pkg/errors"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type DiscoveredJobRepository struct {
@@ -86,17 +87,39 @@ func (r *DiscoveredJobRepository) Create(job *domain.DiscoveredJob) error {
 	return r.db.Create(job).Error
 }
 
+// CreateIfAbsent inserts job unless its (user, external id) is already stored, as when
+// a concurrent request inserted it first. Then it returns that row instead, for the
+// caller to refresh, and created is false.
+func (r *DiscoveredJobRepository) CreateIfAbsent(job *domain.DiscoveredJob) (created bool, stored *domain.DiscoveredJob, err error) {
+	result := r.db.Clauses(clause.OnConflict{DoNothing: true}).Create(job)
+	if result.Error != nil {
+		return false, nil, result.Error
+	}
+	if result.RowsAffected > 0 {
+		return true, job, nil
+	}
+	var existing domain.DiscoveredJob
+	if err := r.db.Where("user_id = ? AND external_id = ?", job.UserID, job.ExternalID).First(&existing).Error; err != nil {
+		return false, nil, err
+	}
+	return false, &existing, nil
+}
+
 // UpdateFields refreshes the mutable columns of an existing row. Dismissed is
 // deliberately not touched: re-scraping a posting must not un-dismiss it.
 func (r *DiscoveredJobRepository) UpdateFields(id string, fields map[string]interface{}) error {
 	return r.db.Model(&domain.DiscoveredJob{}).Where("id = ?", id).Updates(fields).Error
 }
 
-// RefreshIfNewer applies a refresh to a posting only if no later request has written
-// it (refreshed_at is unset or not after receivedAt), and records receivedAt. Whether
-// it applied.
-func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time, fields map[string]interface{}) (bool, error) {
-	fields["refreshed_at"] = receivedAt
+// RefreshIfNewer applies a refresh to a posting only if no later complete refresh has
+// written it (refreshed_at is unset or not after receivedAt). Only a complete refresh
+// (one with the posting's details) records receivedAt: a partial one, sent from a
+// search card when details couldn't be read, must not stop an earlier complete one
+// still in flight from filling in what it lacked. Whether it applied.
+func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time, fields map[string]interface{}, complete bool) (bool, error) {
+	if complete {
+		fields["refreshed_at"] = receivedAt
+	}
 	result := r.db.Model(&domain.DiscoveredJob{}).
 		Where("id = ? AND (refreshed_at IS NULL OR refreshed_at <= ?)", id, receivedAt).
 		Updates(fields)

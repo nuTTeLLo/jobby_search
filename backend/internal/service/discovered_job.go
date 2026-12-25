@@ -262,20 +262,25 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 
 		fit := newFitAssessment(in.Fit, now)
 
-		if prev, ok := existing[in.ExternalID]; ok {
+		complete := in.Description != ""
+		refresh := func(id string) error {
 			fields := refreshFields(in, applyType, appliedBefore)
 			// An unscored re-scrape keeps the existing assessment.
 			if fit != nil {
 				fit.addColumns(fields)
 			}
-			// A later request may already have written this posting; then this older
-			// one changes nothing.
-			wrote, err := s.repo.RefreshIfNewer(prev.ID, now, fields)
-			if err != nil {
-				return nil, err
-			}
-			if wrote {
+			// A later complete refresh may already have written this posting; then
+			// this older one changes nothing.
+			wrote, err := s.repo.RefreshIfNewer(id, now, fields, complete)
+			if err == nil && wrote {
 				result.Updated++
+			}
+			return err
+		}
+
+		if prev, ok := existing[in.ExternalID]; ok {
+			if err := refresh(prev.ID); err != nil {
+				return nil, err
 			}
 			continue
 		}
@@ -294,13 +299,25 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 			AppliedBefore: appliedBefore,
 			Description:   in.Description,
 			DiscoveredAt:  now,
-			RefreshedAt:   &now,
+		}
+		if complete {
+			job.RefreshedAt = &now
 		}
 		if fit != nil {
 			fit.applyTo(job)
 		}
-		if err := s.repo.Create(job); err != nil {
+		created, stored, err := s.repo.CreateIfAbsent(job)
+		if err != nil {
 			return nil, err
+		}
+		// A later entry for it in this batch is a refresh of this row.
+		existing[in.ExternalID] = *stored
+		if !created {
+			// A concurrent request stored it first: this one is a refresh of that row.
+			if err := refresh(stored.ID); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		result.Created++
 	}
