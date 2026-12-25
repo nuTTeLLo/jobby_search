@@ -48,9 +48,9 @@ done
 python="$(command -v python3)"
 mkdir -p "$app/releases" "$logs" "$HOME/.local/bin" "$(dirname "$plist")"
 
-# One install at a time. The rest of this script runs under a lock the OS holds for a
-# process (an flock), so an install that is killed, at any point, releases it: there's
-# nothing to leave behind or to take over.
+# One install at a time. The rest of this script runs under a lock the OS holds for its
+# processes (an flock on a descriptor the installing bash inherits), so an install that
+# is killed, at any point, releases it: there's nothing to leave behind or to take over.
 if [ -z "${SEEKSCRAPE_INSTALL_LOCKED:-}" ]; then
     rm -rf "$app/.install-lock" "$app".install-lock.takeover.* 2>/dev/null  # the old mkdir lock
     exec "$python" -c '
@@ -61,7 +61,8 @@ try:
 except BlockingIOError:
     sys.exit("Another install is running.")
 os.environ["SEEKSCRAPE_INSTALL_LOCKED"] = "1"
-sys.exit(subprocess.call(["bash"] + sys.argv[2:]))  # the lock is held until this exits
+# The locked descriptor goes to bash as well, so the lock lasts while either is alive.
+sys.exit(subprocess.call(["bash"] + sys.argv[2:], pass_fds=(lock.fileno(),)))
 ' "$app/.install.lock" "$0" "$@"
 fi
 
