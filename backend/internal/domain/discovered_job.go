@@ -49,6 +49,10 @@ type DiscoveredJob struct {
 	AppliedBefore bool      `json:"applied_before" gorm:"default:false"`
 	Dismissed     bool      `json:"dismissed" gorm:"default:false;index"`
 	DiscoveredAt  time.Time `json:"discovered_at" gorm:"index"`
+	// RefreshedAt is when the ingest request that last wrote the posting arrived. A
+	// refresh only applies over an older one, so a request that stalls and finishes
+	// late can't undo a newer one.
+	RefreshedAt *time.Time `json:"-"`
 
 	// Fit is the daily scrape's assessment of the posting against the user's fit
 	// profile. All nil/empty until a scrape has scored it, and left alone by later

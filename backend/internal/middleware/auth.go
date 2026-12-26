@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -43,6 +44,14 @@ func Authenticate(jwtSecret string) func(http.Handler) http.Handler {
 				json.NewEncoder(w).Encode(response.Error("invalid or expired token"))
 				return
 			}
+			// A scoped token may call only the routes its scope allows; any other
+			// scope, one this build doesn't know, allows nothing.
+			if claims.Scope != "" && !ScopeAllows(claims.Scope, r.Method, r.URL.Path) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				json.NewEncoder(w).Encode(response.Error("this token may not call " + r.Method + " " + r.URL.Path))
+				return
+			}
 
 			ctx := context.WithValue(r.Context(), UserIDKey, claims.UserID)
 			if claims.IssuedAt != nil {
@@ -63,4 +72,30 @@ func UserIDFromContext(ctx context.Context) string {
 func SignedInAtFromContext(ctx context.Context) time.Time {
 	t, _ := ctx.Value(SignedInAtKey).(time.Time)
 	return t
+}
+
+// scraperRoutes are the routes a ScopeScraper token may call: the board scrapes'
+// ingest, the fit sweep's reads and writes, and the installers' account check.
+var scraperRoutes = []struct {
+	method string
+	path   *regexp.Regexp
+}{
+	{http.MethodGet, regexp.MustCompile(`^/api/auth/me$`)},
+	{http.MethodPost, regexp.MustCompile(`^/api/discovered-jobs/?$`)},
+	{http.MethodGet, regexp.MustCompile(`^/api/discovered-jobs/unscored/?$`)},
+	{http.MethodPut, regexp.MustCompile(`^/api/discovered-jobs/[^/]+/fit/?$`)},
+	{http.MethodGet, regexp.MustCompile(`^/api/profile/?$`)},
+}
+
+// ScopeAllows reports whether a token with this scope may make this request.
+func ScopeAllows(scope, method, path string) bool {
+	if scope != auth.ScopeScraper {
+		return false
+	}
+	for _, route := range scraperRoutes {
+		if route.method == method && route.path.MatchString(path) {
+			return true
+		}
+	}
+	return false
 }

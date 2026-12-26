@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -31,6 +32,7 @@ import (
 	"strings"
 	"time"
 
+	"job-tracker-backend/internal/auth"
 	"job-tracker-backend/internal/domain"
 	"job-tracker-backend/internal/fit"
 
@@ -98,7 +100,26 @@ func loadConfig() (*config, error) {
 		sort.Strings(missing)
 		return nil, fmt.Errorf("missing %s", strings.Join(missing, ", "))
 	}
+	if err := checkTrackerURL(cfg.trackerURL); err != nil {
+		return nil, err
+	}
 	return cfg, nil
+}
+
+// checkTrackerURL refuses a tracker the session token would reach in the clear: it
+// must be https, unless it is this machine (local development).
+func checkTrackerURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("TRACKER_URL %q is not a URL", raw)
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if host := u.Hostname(); u.Scheme == "http" && (strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()) {
+		return nil
+	}
+	return fmt.Errorf("TRACKER_URL must be https (or http on localhost), got %q", raw)
 }
 
 func envOr(key, fallback string) string {
@@ -381,16 +402,26 @@ type trackerClient struct {
 
 func newTrackerClient(cfg *config) (*trackerClient, error) {
 	now := time.Now()
+	// A scraper-scoped token: it may call only the routes the sweep needs (see
+	// middleware.ScopeAllows), and has no issue time, so it never counts as a recent
+	// sign-in and can't be used to register a passkey.
 	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 		"user_id": cfg.userID,
 		"email":   cfg.email,
-		"iat":     now.Unix(),
+		"scope":   auth.ScopeScraper,
 		"exp":     now.Add(2 * time.Hour).Unix(),
 	}).SignedString([]byte(cfg.jwtSecret))
 	if err != nil {
 		return nil, fmt.Errorf("mint tracker token: %w", err)
 	}
-	return &trackerClient{baseURL: cfg.trackerURL, token: token, http: &http.Client{Timeout: 30 * time.Second}}, nil
+	// Redirects are refused: following one would carry the token elsewhere.
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return fmt.Errorf("tracker redirected to %s; not following", req.URL)
+		},
+	}
+	return &trackerClient{baseURL: cfg.trackerURL, token: token, http: client}, nil
 }
 
 // do sends body (if any) as JSON and decodes the response's data into out (if
