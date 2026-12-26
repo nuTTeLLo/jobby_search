@@ -87,16 +87,6 @@ func (r *DiscoveredJobRepository) Create(job *domain.DiscoveredJob) error {
 	return r.db.Create(job).Error
 }
 
-// SetAppliedBeforeIfCompany sets a posting's applied-before flag, but only while its
-// stored company is still company, the one the flag was worked out for, and no
-// complete refresh newer than receivedAt has written it: either would have set the
-// flag itself, from fresher application history.
-func (r *DiscoveredJobRepository) SetAppliedBeforeIfCompany(id, company string, applied bool, receivedAt time.Time) error {
-	return r.db.Model(&domain.DiscoveredJob{}).
-		Where("id = ? AND company_name = ? AND (refreshed_at IS NULL OR refreshed_at <= ?)", id, company, receivedAt).
-		Update("applied_before", applied).Error
-}
-
 // CreateIfAbsent inserts job unless its (user, external id) is already stored, as when
 // a concurrent request inserted it first. Then it returns that row instead, for the
 // caller to refresh, and created is false.
@@ -126,14 +116,33 @@ func (r *DiscoveredJobRepository) UpdateFields(id string, fields map[string]inte
 // (one with the posting's details) records receivedAt: a partial one, sent from a
 // search card when details couldn't be read, must not stop an earlier complete one
 // still in flight from filling in what it lacked. Whether it applied.
-func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time, fields map[string]interface{}, complete bool) (bool, error) {
+//
+// appliedFor, when set, works out the applied-before flag for the company the row
+// holds, for a refresh that carries none and so keeps the stored one. The row is
+// locked from that read to the write, so the flag always matches the company it is
+// stored beside, whatever other requests refresh the posting meanwhile.
+func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time, fields map[string]interface{}, complete bool, appliedFor func(company string) bool) (bool, error) {
 	if complete {
 		fields["refreshed_at"] = receivedAt
 	}
-	result := r.db.Model(&domain.DiscoveredJob{}).
-		Where("id = ? AND (refreshed_at IS NULL OR refreshed_at <= ?)", id, receivedAt).
-		Updates(fields)
-	return result.RowsAffected > 0, result.Error
+	wrote := false
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		var row domain.DiscoveredJob
+		found := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "company_name").
+			Where("id = ? AND (refreshed_at IS NULL OR refreshed_at <= ?)", id, receivedAt).
+			Limit(1).Find(&row)
+		if found.Error != nil || found.RowsAffected == 0 {
+			return found.Error
+		}
+		if appliedFor != nil {
+			fields["applied_before"] = appliedFor(row.CompanyName)
+		}
+		result := tx.Model(&domain.DiscoveredJob{}).Where("id = ?", id).Updates(fields)
+		wrote = result.RowsAffected > 0
+		return result.Error
+	})
+	return wrote, err
 }
 
 func (r *DiscoveredJobRepository) Dismiss(id, userID string) (*domain.DiscoveredJob, error) {

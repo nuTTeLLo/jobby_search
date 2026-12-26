@@ -44,13 +44,31 @@ fi
 # The sweep refuses a tracker it would send its token to in the clear (https only, or
 # http on this machine), so refuse to install over a working sweep with one.
 tracker_url="$(sed -n 's/^TRACKER_URL=//p' "$config" | tail -1 | tr -d "\"'")"
-case "$tracker_url" in
-    https://*) ;;
-    http://localhost | http://localhost[:/]* | http://127.* | http://\[::1\]*) ;;
-    *)
-        echo "TRACKER_URL in $config must be https (or http on localhost); the sweep would refuse $tracker_url." >&2
-        exit 1 ;;
-esac
+# Same rule as checkTrackerURL in cmd/fitsweep: parse the URL, then allow https, or
+# http to localhost or any loopback address, however it is spelled.
+if ! python3 -I - "$tracker_url" <<'PY'
+import ipaddress, sys
+from urllib.parse import urlsplit
+try:
+    u = urlsplit(sys.argv[1])
+    host = u.hostname or ""
+    u.port  # a bad port is an error, as it is to the sweep
+except ValueError:
+    sys.exit(1)
+if not u.netloc:
+    sys.exit(1)
+if u.scheme == "https":
+    sys.exit(0)
+try:
+    loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+except ValueError:
+    loopback = False
+sys.exit(0 if u.scheme == "http" and loopback else 1)
+PY
+then
+    echo "TRACKER_URL in $config must be https (or http on localhost); the sweep would refuse $tracker_url." >&2
+    exit 1
+fi
 
 echo "Building fitsweep..."
 (cd "$repo/backend" && go build -o "$HOME/.local/bin/fitsweep.new" ./cmd/fitsweep)

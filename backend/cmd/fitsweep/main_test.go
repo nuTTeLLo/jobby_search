@@ -70,6 +70,8 @@ func TestCheckTrackerURL(t *testing.T) {
 	for raw, ok := range map[string]bool{
 		"https://tracker.example.ts.net": true,
 		"http://localhost:8081":          true,
+		"http://LocalHost:8081":          true,
+		"http://[0:0:0:0:0:0:0:1]:8081":  true,
 		"http://127.0.0.1:8081":          true,
 		"http://tracker.example.ts.net":  false,
 		"http://job-tracker-backend":     false,

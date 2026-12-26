@@ -116,7 +116,7 @@ func checkTrackerURL(raw string) error {
 	if u.Scheme == "https" {
 		return nil
 	}
-	if host := u.Hostname(); u.Scheme == "http" && (host == "localhost" || net.ParseIP(host).IsLoopback()) {
+	if host := u.Hostname(); u.Scheme == "http" && (strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()) {
 		return nil
 	}
 	return fmt.Errorf("TRACKER_URL must be https (or http on localhost), got %q", raw)

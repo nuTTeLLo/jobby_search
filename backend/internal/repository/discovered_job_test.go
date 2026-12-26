@@ -39,11 +39,11 @@ func TestRefreshIfNewerSkipsAnOlderRequest(t *testing.T) {
 	t.Cleanup(func() { db.Unscoped().Delete(&domain.DiscoveredJob{}, "id = ?", job.ID) })
 
 	// A row from before refreshed_at existed: any refresh applies.
-	if wrote, err := repo.RefreshIfNewer(job.ID, newer, map[string]interface{}{"apply_type": "external"}, true); err != nil || !wrote {
+	if wrote, err := repo.RefreshIfNewer(job.ID, newer, map[string]interface{}{"apply_type": "external"}, true, nil); err != nil || !wrote {
 		t.Fatalf("first refresh: wrote=%v err=%v", wrote, err)
 	}
 	// A request that arrived earlier but finished later changes nothing.
-	if wrote, err := repo.RefreshIfNewer(job.ID, older, map[string]interface{}{"apply_type": "unknown"}, true); err != nil || wrote {
+	if wrote, err := repo.RefreshIfNewer(job.ID, older, map[string]interface{}{"apply_type": "unknown"}, true, nil); err != nil || wrote {
 		t.Fatalf("older refresh: wrote=%v err=%v", wrote, err)
 	}
 	var stored domain.DiscoveredJob
@@ -52,7 +52,7 @@ func TestRefreshIfNewerSkipsAnOlderRequest(t *testing.T) {
 		t.Errorf("the newer refresh should stand, got %q", stored.ApplyType)
 	}
 	// One from the same request (a repeated entry in its batch) still applies.
-	if wrote, _ := repo.RefreshIfNewer(job.ID, newer, map[string]interface{}{"apply_type": "easy_apply"}, true); !wrote {
+	if wrote, _ := repo.RefreshIfNewer(job.ID, newer, map[string]interface{}{"apply_type": "easy_apply"}, true, nil); !wrote {
 		t.Error("a refresh from the same request should apply")
 	}
 	var same domain.DiscoveredJob
@@ -73,10 +73,10 @@ func TestAPartialRefreshDoesNotBlockAnEarlierCompleteOne(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Unscoped().Delete(&domain.DiscoveredJob{}, "id = ?", job.ID) })
 	// A newer card-only refresh lands first, then the older complete one.
-	if wrote, _ := repo.RefreshIfNewer(job.ID, newer, map[string]interface{}{"apply_type": "unknown"}, false); !wrote {
+	if wrote, _ := repo.RefreshIfNewer(job.ID, newer, map[string]interface{}{"apply_type": "unknown"}, false, nil); !wrote {
 		t.Fatal("the partial refresh should apply")
 	}
-	if wrote, _ := repo.RefreshIfNewer(job.ID, older, map[string]interface{}{"description": "full text"}, true); !wrote {
+	if wrote, _ := repo.RefreshIfNewer(job.ID, older, map[string]interface{}{"description": "full text"}, true, nil); !wrote {
 		t.Fatal("the earlier complete refresh should still fill in what the partial one lacked")
 	}
 	var stored domain.DiscoveredJob
@@ -102,7 +102,7 @@ func TestCreateIfAbsentReturnsTheRowAConcurrentRequestStored(t *testing.T) {
 	}
 }
 
-func TestSetAppliedBeforeIfCompanyOnlyWhileTheCompanyStays(t *testing.T) {
+func TestACompanyLessRefreshFlagsTheCompanyTheRowHolds(t *testing.T) {
 	db := testDB(t)
 	repo := NewDiscoveredJobRepository(db)
 	job := &domain.DiscoveredJob{UserID: "u", ExternalID: "seek-applied-test", JobTitle: "Engineer",
@@ -111,30 +111,35 @@ func TestSetAppliedBeforeIfCompanyOnlyWhileTheCompanyStays(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Unscoped().Delete(&domain.DiscoveredJob{}, "id = ?", job.ID) })
+	appliedTo := map[string]bool{"Globex": true}
+	appliedFor := func(company string) bool { return appliedTo[company] }
+	card := func() map[string]interface{} { return map[string]interface{}{"job_title": "Engineer"} }
 	var stored domain.DiscoveredJob
+
 	// The application to Acme was removed: the flag is cleared.
-	if err := repo.SetAppliedBeforeIfCompany(job.ID, "Acme", false, time.Now()); err != nil {
-		t.Fatal(err)
+	if wrote, err := repo.RefreshIfNewer(job.ID, time.Now(), card(), false, appliedFor); err != nil || !wrote {
+		t.Fatalf("wrote=%v err=%v", wrote, err)
 	}
 	db.First(&stored, "id = ?", job.ID)
 	if stored.AppliedBefore {
 		t.Error("the flag should follow Acme's history")
 	}
-	// A concurrent refresh moved it to Globex: a flag worked out for Acme isn't stored.
+	// Another refresh moved it to Globex: the flag is worked out for Globex, not for
+	// the company the request first read.
 	db.Model(&domain.DiscoveredJob{}).Where("id = ?", job.ID).Update("company_name", "Globex")
-	if err := repo.SetAppliedBeforeIfCompany(job.ID, "Acme", true, time.Now()); err != nil {
+	if _, err := repo.RefreshIfNewer(job.ID, time.Now(), card(), false, appliedFor); err != nil {
 		t.Fatal(err)
 	}
 	db.First(&stored, "id = ?", job.ID)
-	if stored.AppliedBefore {
-		t.Error("Acme's flag must not land on Globex")
+	if !stored.AppliedBefore {
+		t.Error("the flag should follow Globex's history")
 	}
-	// Back on Acme, with a complete refresh newer than this request: its flag stands.
+	// A complete refresh newer than this request has written it: nothing changes.
 	newer := time.Now().UTC()
 	db.Model(&domain.DiscoveredJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
-		"company_name": "Acme", "applied_before": false, "refreshed_at": newer})
-	if err := repo.SetAppliedBeforeIfCompany(job.ID, "Acme", true, newer.Add(-time.Minute)); err != nil {
-		t.Fatal(err)
+		"applied_before": false, "refreshed_at": newer})
+	if wrote, err := repo.RefreshIfNewer(job.ID, newer.Add(-time.Minute), card(), false, appliedFor); err != nil || wrote {
+		t.Fatalf("an older request wrote=%v err=%v", wrote, err)
 	}
 	db.First(&stored, "id = ?", job.ID)
 	if stored.AppliedBefore {

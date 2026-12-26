@@ -211,7 +211,9 @@ has written it; `refreshed_at` holds the arrival time of the last complete one, 
 request that finishes late can't undo a newer one, while a card-only refresh never
 blocks a complete one. A backend from before `refreshed_at` writes without updating it,
 so after running one against the database (a rollback), clear the marker before
-relying on the order again: `UPDATE discovered_jobs SET refreshed_at = NULL;`.
+relying on the order again: stop every old backend and let in-flight ingests finish
+(no scrape running), run `UPDATE discovered_jobs SET refreshed_at = NULL;`, then
+start the current backend and resume the scrapes.
 A provider's verified emails (GitHub: all of them, primary first) are checked against
 `ALLOWED_EMAILS` and matched to an existing user by email. Gmail aliases fold into the
 base inbox first (`nuttello+dev@gmail.com` → `nuttello@gmail.com`).

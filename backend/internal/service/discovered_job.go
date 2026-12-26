@@ -269,20 +269,20 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 			if fit != nil {
 				fit.addColumns(fields)
 			}
+			// Without a company, the stored one stays: its flag is worked out again
+			// (an application to it may have been added or removed since) for the
+			// company the row holds when this refresh writes it.
+			var appliedFor func(string) bool
+			if in.CompanyName == "" {
+				appliedFor = func(company string) bool { return applied[normalizeCompany(company)] }
+			}
 			// A later complete refresh may already have written this posting; then
 			// this older one changes nothing.
-			wrote, err := s.repo.RefreshIfNewer(prev.ID, now, fields, complete)
+			wrote, err := s.repo.RefreshIfNewer(prev.ID, now, fields, complete, appliedFor)
 			if err != nil || !wrote {
 				return err
 			}
 			result.Updated++
-			// Without a company, the stored one stays: its flag is worked out again
-			// (an application to it may have been added or removed since) and stored
-			// only while the posting still names that company.
-			if in.CompanyName == "" && prev.CompanyName != "" {
-				return s.repo.SetAppliedBeforeIfCompany(prev.ID, prev.CompanyName,
-					applied[normalizeCompany(prev.CompanyName)], now)
-			}
 			return nil
 		}
 
