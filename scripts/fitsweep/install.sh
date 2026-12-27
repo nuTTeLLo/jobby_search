@@ -58,8 +58,12 @@ tracker_url="$(setting TRACKER_URL)"
 if ! python3 -I - "$tracker_url" <<'PY'
 import ipaddress, sys
 from urllib.parse import urlsplit
+raw = sys.argv[1]
+# urlsplit strips whitespace and control characters that Go's url.Parse refuses.
+if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7f for c in raw):
+    sys.exit(1)
 try:
-    u = urlsplit(sys.argv[1])
+    u = urlsplit(raw)
     host = u.hostname or ""
     u.port  # a bad port is an error, as it is to the sweep
 except ValueError:
