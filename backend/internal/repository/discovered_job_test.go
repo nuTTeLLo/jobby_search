@@ -233,4 +233,15 @@ func TestAnOlderRefreshFillsAFitOnlyWhereThereIsNone(t *testing.T) {
 	if *stored.FitScore != 4 {
 		t.Errorf("an existing fit was replaced: %d", *stored.FitScore)
 	}
+	// The posting was revised after the older request read it: its fit assessed text
+	// that is no longer stored, so the revised posting stays unscored.
+	db.Model(&domain.DiscoveredJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
+		"description": "revised text", "fit_score": nil})
+	if wrote, err := repo.RefreshIfNewer(job.ID, older, scored(3), true, nil); err != nil || wrote {
+		t.Fatalf("over revised details: wrote=%v err=%v", wrote, err)
+	}
+	db.First(&stored, "id = ?", job.ID)
+	if stored.FitScore != nil {
+		t.Errorf("a fit of the old text landed on the revised posting: %d", *stored.FitScore)
+	}
 }

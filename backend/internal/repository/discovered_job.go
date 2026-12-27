@@ -117,7 +117,8 @@ func (r *DiscoveredJobRepository) UpdateFields(id string, fields map[string]inte
 var fillableColumns = []string{"description", "posted_date", "location", "company_name"}
 
 // fitColumns are a fit assessment's columns, filled in together on a posting that has
-// none, or not at all.
+// none, or not at all, and only while the posting still has the description the
+// assessment was made from.
 var fitColumns = []string{"fit_score", "fit_summary", "fit_strengths", "fit_gaps", "fit_flags", "fit_model", "fit_scored_at"}
 
 // refreshTarget is what RefreshIfNewer reads of a posting before writing it.
@@ -127,6 +128,7 @@ type refreshTarget struct {
 	PostedDate  string
 	HasDetails  bool
 	Unscored    bool
+	SameDetails bool
 	Current     bool
 }
 
@@ -147,9 +149,11 @@ func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time
 	wrote := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var row refreshTarget
-		found := tx.Raw(`SELECT company_name, location, posted_date, description <> '' AS has_details, fit_score IS NULL AS unscored,
+		description, _ := fields["description"].(string)
+		found := tx.Raw(`SELECT company_name, location, posted_date, description <> '' AS has_details,
+				fit_score IS NULL AS unscored, (? <> '' AND description = ?) AS same_details,
 				(refreshed_at IS NULL OR refreshed_at <= ?) AS current
-			FROM discovered_jobs WHERE id = ? FOR UPDATE`, receivedAt, id).Scan(&row)
+			FROM discovered_jobs WHERE id = ? FOR UPDATE`, description, description, receivedAt, id).Scan(&row)
 		if found.Error != nil || found.RowsAffected == 0 {
 			return found.Error
 		}
@@ -170,7 +174,9 @@ func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time
 					update[column] = value
 				}
 			}
-			if _, ok := fields["fit_score"]; ok && row.Unscored {
+			// A fit fills in only beside the details it assessed: over different ones it
+			// would mark the newer posting scored without anyone having read it.
+			if _, ok := fields["fit_score"]; ok && row.Unscored && row.SameDetails {
 				for _, column := range fitColumns {
 					update[column] = fields[column]
 				}

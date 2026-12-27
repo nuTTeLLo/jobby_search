@@ -278,8 +278,10 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 			}
 			// A later complete refresh may already have written this posting; then
 			// this older one changes nothing.
-			wrote, err := s.repo.RefreshIfNewer(prev.ID, now, fields, complete, appliedFor)
-			if err != nil || !wrote {
+			// Updated counts postings already stored, whether or not this request
+			// still had anything to write to them (the scrapers report it as
+			// "already listed").
+			if _, err := s.repo.RefreshIfNewer(prev.ID, now, fields, complete, appliedFor); err != nil {
 				return err
 			}
 			result.Updated++
