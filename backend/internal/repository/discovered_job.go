@@ -139,7 +139,7 @@ type refreshTarget struct {
 // still in flight from filling in what it lacked. Over a newer refresh, an older one
 // only fills in description, posted date, location or company where the row still has
 // none, and a fit assessment where the row has none, so what neither overwrites is
-// kept. Whether it changed the row.
+// kept. A posting no longer stored (pruned meanwhile) is an ErrNotFound. Whether it changed the row.
 //
 // appliedFor, when set, works out the applied-before flag for the company the row
 // holds, for a refresh that carries none and so keeps the stored one. The row is
@@ -154,8 +154,11 @@ func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time
 				fit_score IS NULL AS unscored, (? <> '' AND description = ?) AS same_details,
 				(refreshed_at IS NULL OR refreshed_at <= ?) AS current
 			FROM discovered_jobs WHERE id = ? FOR UPDATE`, description, description, receivedAt, id).Scan(&row)
-		if found.Error != nil || found.RowsAffected == 0 {
+		if found.Error != nil {
 			return found.Error
+		}
+		if found.RowsAffected == 0 {
+			return appErrors.ErrNotFound
 		}
 		update := fields
 		if row.Current {

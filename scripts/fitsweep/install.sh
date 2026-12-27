@@ -34,7 +34,12 @@ fi
 # Read the settings as the wrapper (run.sh) does, by sourcing the file, so a comment
 # or quotes after a value mean the same here as at run time. The file is the user's
 # own and runs every morning anyway; a subshell keeps it out of this script.
-setting() { (set -a; . "$config" >/dev/null 2>&1; eval "printf '%s' \"\${$1:-}\""); }
+# The three are cleared first: a value set only in this shell's environment would
+# pass here and then be missing from the scheduled job.
+setting() {
+    (unset TRACKER_URL TRACKER_USER_ID TRACKER_EMAIL; set -a; . "$config" >/dev/null 2>&1
+     eval "printf '%s' \"\${$1:-}\"")
+}
 # fitsweep exits on any of these being blank, so refuse to install a job that
 # would fail every run. Only reads the file; never changes it.
 blank=()

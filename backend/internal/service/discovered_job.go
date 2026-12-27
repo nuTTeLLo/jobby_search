@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -289,7 +290,9 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 		}
 
 		if prev, ok := existing[in.ExternalID]; ok {
-			if err := refresh(prev); err != nil {
+			// A posting retention pruned since the lookup is left gone: it is past the
+			// window anyway.
+			if err := refresh(prev); err != nil && !errors.Is(err, appErrors.ErrNotFound) {
 				return nil, err
 			}
 			continue
@@ -324,8 +327,10 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 		existing[in.ExternalID] = *stored
 		if !created {
 			// A concurrent request stored it first: this one is a refresh of that row.
+			// If that row is gone too, nothing holds this posting: fail the request,
+			// so the scraper sends it again, rather than report it already listed.
 			if err := refresh(*stored); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("store discovered job %s: %w", in.ExternalID, err)
 			}
 			continue
 		}

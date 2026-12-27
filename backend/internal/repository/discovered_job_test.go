@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	"job-tracker-backend/internal/domain"
+	appErrors "job-tracker-backend/pkg/errors"
 )
 
 // Runs only against a real Postgres: TEST_DATABASE_URL=postgres://... go test ./internal/repository
@@ -243,5 +245,14 @@ func TestAnOlderRefreshFillsAFitOnlyWhereThereIsNone(t *testing.T) {
 	db.First(&stored, "id = ?", job.ID)
 	if stored.FitScore != nil {
 		t.Errorf("a fit of the old text landed on the revised posting: %d", *stored.FitScore)
+	}
+}
+
+func TestRefreshingAPostingNoLongerStoredIsNotFound(t *testing.T) {
+	repo := NewDiscoveredJobRepository(testDB(t))
+	wrote, err := repo.RefreshIfNewer("00000000-0000-0000-0000-000000000000", time.Now(),
+		map[string]interface{}{"job_title": "Engineer"}, false, nil)
+	if wrote || !errors.Is(err, appErrors.ErrNotFound) {
+		t.Fatalf("wrote=%v err=%v, want ErrNotFound", wrote, err)
 	}
 }
