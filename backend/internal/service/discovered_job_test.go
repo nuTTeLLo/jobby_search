@@ -132,30 +132,13 @@ func TestRefreshFieldsKeepsWhatAScrapeCouldNotFind(t *testing.T) {
 	}
 }
 
-func TestRefreshedAppliedBeforeFollowsTheCompanyThatStays(t *testing.T) {
-	applied := map[string]bool{normalizeCompany("Acme"): true}
-	prev := domain.DiscoveredJob{CompanyName: "Acme"}
-	if !refreshedAppliedBefore(applied, domain.DiscoveredJobInput{}, prev) {
-		t.Error("an empty company keeps Acme, so the flag should stay true")
+func TestRefreshFieldsWritesTheAppliedFlagOnlyWithItsCompany(t *testing.T) {
+	with := refreshFields(domain.DiscoveredJobInput{JobTitle: "Engineer", CompanyName: "Globex"}, domain.ApplyTypeUnknown, true)
+	if with["company_name"] != "Globex" || with["applied_before"] != true {
+		t.Errorf("a refresh with a company should write it and its flag, got %v", with)
 	}
-	if refreshedAppliedBefore(applied, domain.DiscoveredJobInput{CompanyName: "Globex"}, prev) {
-		t.Error("a new company should be checked as sent")
-	}
-}
-
-func TestARepeatedPostingInOneBatchSeesTheCompanyJustStored(t *testing.T) {
-	applied := map[string]bool{normalizeCompany("Acme"): true}
-	prev := domain.DiscoveredJob{CompanyName: "Acme"}
-	// First entry moves the posting to Globex; the second sends no company.
-	first := domain.DiscoveredJobInput{CompanyName: "Globex"}
-	if refreshedAppliedBefore(applied, first, prev) {
-		t.Fatal("Globex has no application")
-	}
-	prev = afterRefresh(prev, first)
-	if refreshedAppliedBefore(applied, domain.DiscoveredJobInput{}, prev) {
-		t.Error("the second entry keeps Globex, so the flag should stay false, not follow the old Acme")
-	}
-	if afterRefresh(prev, domain.DiscoveredJobInput{}).CompanyName != "Globex" {
-		t.Error("an empty company should keep the one stored")
+	without := refreshFields(domain.DiscoveredJobInput{JobTitle: "Engineer"}, domain.ApplyTypeUnknown, false)
+	if _, ok := without["applied_before"]; ok {
+		t.Error("a refresh without a company keeps the stored one, so it must not write a flag for it")
 	}
 }

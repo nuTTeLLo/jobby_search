@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"job-tracker-backend/internal/domain"
 	appMiddleware "job-tracker-backend/internal/middleware"
@@ -54,6 +55,9 @@ func (h *DiscoveredJobHandler) ListDiscoveredJobs(w http.ResponseWriter, r *http
 }
 
 func (h *DiscoveredJobHandler) IngestDiscoveredJobs(w http.ResponseWriter, r *http.Request) {
+	// When the request arrived, before its body is read: this orders its refreshes
+	// against other requests' (a slow body mustn't make it look newer than it is).
+	receivedAt := time.Now()
 	userID := appMiddleware.UserIDFromContext(r.Context())
 
 	var input domain.DiscoveredIngestInput
@@ -64,7 +68,7 @@ func (h *DiscoveredJobHandler) IngestDiscoveredJobs(w http.ResponseWriter, r *ht
 		return
 	}
 
-	result, err := h.service.Ingest(userID, &input)
+	result, err := h.service.Ingest(userID, &input, receivedAt)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		if err == appErrors.ErrInvalidInput {

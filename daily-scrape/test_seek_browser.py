@@ -1121,6 +1121,7 @@ class ScrapeTest(unittest.TestCase):
         claims = jwt.decode(token, "s" * 32, algorithms=["HS256"])
         self.assertNotIn("iat", claims)
         self.assertIn("exp", claims)
+        self.assertEqual(claims["scope"], "scraper")
 
     def test_an_orphaned_live_run_does_nothing(self):
         env = {"HOME": tempfile.mkdtemp(), "SEEK_WRAPPER_PID": "1"}  # not this process's parent

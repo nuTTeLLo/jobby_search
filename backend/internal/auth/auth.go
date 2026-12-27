@@ -15,6 +15,11 @@ var ErrInvalidToken = errors.New("invalid or expired token")
 // (one attachment, minutes of life) rather than reusing the session token.
 const PurposeAttachmentView = "attachment_view"
 
+// ScopeScraper marks a token a scraper or the fit sweep mints from the signing secret:
+// it may call only the routes those need, and carries no issue time, so it can never
+// count as a recent sign-in (passkey registration needs one).
+const ScopeScraper = "scraper"
+
 type Claims struct {
 	UserID string `json:"user_id"`
 	Email  string `json:"email"`
@@ -22,6 +27,9 @@ type Claims struct {
 	// leaves both empty.
 	Purpose      string `json:"purpose,omitempty"`
 	AttachmentID string `json:"attachment_id,omitempty"`
+	// Scope limits a token to some routes; empty for a session token (a sign-in),
+	// ScopeScraper for one a scraper mints for itself. See middleware.ScopeAllows.
+	Scope string `json:"scope,omitempty"`
 	jwt.RegisteredClaims
 }
 
