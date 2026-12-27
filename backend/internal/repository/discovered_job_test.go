@@ -76,13 +76,23 @@ func TestAPartialRefreshDoesNotBlockAnEarlierCompleteOne(t *testing.T) {
 	if wrote, _ := repo.RefreshIfNewer(job.ID, newer, map[string]interface{}{"apply_type": "unknown"}, false, nil); !wrote {
 		t.Fatal("the partial refresh should apply")
 	}
-	if wrote, _ := repo.RefreshIfNewer(job.ID, older, map[string]interface{}{"description": "full text"}, true, nil); !wrote {
-		t.Fatal("the earlier complete refresh should still fill in what the partial one lacked")
-	}
 	var stored domain.DiscoveredJob
 	db.First(&stored, "id = ?", job.ID)
-	if stored.Description != "full text" {
-		t.Errorf("got description %q", stored.Description)
+	if stored.RefreshedAt != nil {
+		t.Fatalf("a partial refresh must not set the ordering marker, got %v", stored.RefreshedAt)
+	}
+	// It applies in full, not as a blank-field fill: its apply type replaces the
+	// partial one's, and its arrival time is recorded.
+	if wrote, _ := repo.RefreshIfNewer(job.ID, older, map[string]interface{}{
+		"description": "full text", "apply_type": "external"}, true, nil); !wrote {
+		t.Fatal("the earlier complete refresh should still fill in what the partial one lacked")
+	}
+	db.First(&stored, "id = ?", job.ID)
+	if stored.Description != "full text" || stored.ApplyType != "external" {
+		t.Errorf("got description %q, apply type %q", stored.Description, stored.ApplyType)
+	}
+	if stored.RefreshedAt == nil || !stored.RefreshedAt.Equal(older) {
+		t.Errorf("refreshed_at = %v, want %v", stored.RefreshedAt, older)
 	}
 }
 
@@ -184,5 +194,43 @@ func TestAnOlderRefreshOnlyFillsWhatTheNewerOneLacked(t *testing.T) {
 	if wrote, err := repo.RefreshIfNewer(job.ID, older, map[string]interface{}{
 		"location": "Sydney NSW"}, false, nil); err != nil || wrote {
 		t.Fatalf("again: wrote=%v err=%v", wrote, err)
+	}
+}
+
+func TestAnOlderRefreshFillsAFitOnlyWhereThereIsNone(t *testing.T) {
+	db := testDB(t)
+	repo := NewDiscoveredJobRepository(db)
+	job := &domain.DiscoveredJob{UserID: "u", ExternalID: "seek-fit-fill-test", JobTitle: "Engineer",
+		DiscoveredAt: time.Now()}
+	if err := db.Create(job).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&domain.DiscoveredJob{}, "id = ?", job.ID) })
+	older := time.Now().UTC()
+	newer := older.Add(time.Second)
+	scored := func(score int) map[string]interface{} {
+		return map[string]interface{}{"description": "text", "fit_score": score, "fit_summary": "summary",
+			"fit_strengths": domain.StringList{}, "fit_gaps": domain.StringList{}, "fit_flags": domain.StringList{},
+			"fit_model": "m", "fit_scored_at": older}
+	}
+	// The newer request, unscored, writes first; the older scored one fills the fit in.
+	if _, err := repo.RefreshIfNewer(job.ID, newer, map[string]interface{}{"description": "text"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if wrote, err := repo.RefreshIfNewer(job.ID, older, scored(4), true, nil); err != nil || !wrote {
+		t.Fatalf("wrote=%v err=%v", wrote, err)
+	}
+	var stored domain.DiscoveredJob
+	db.First(&stored, "id = ?", job.ID)
+	if stored.FitScore == nil || *stored.FitScore != 4 || stored.FitSummary != "summary" {
+		t.Fatalf("fit not filled: %v %q", stored.FitScore, stored.FitSummary)
+	}
+	// A posting already scored keeps its assessment.
+	if wrote, err := repo.RefreshIfNewer(job.ID, older, scored(2), true, nil); err != nil || wrote {
+		t.Fatalf("over a fit: wrote=%v err=%v", wrote, err)
+	}
+	db.First(&stored, "id = ?", job.ID)
+	if *stored.FitScore != 4 {
+		t.Errorf("an existing fit was replaced: %d", *stored.FitScore)
 	}
 }

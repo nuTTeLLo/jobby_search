@@ -116,12 +116,17 @@ func (r *DiscoveredJobRepository) UpdateFields(id string, fields map[string]inte
 // refresh has already written, while they are still blank there.
 var fillableColumns = []string{"description", "posted_date", "location", "company_name"}
 
+// fitColumns are a fit assessment's columns, filled in together on a posting that has
+// none, or not at all.
+var fitColumns = []string{"fit_score", "fit_summary", "fit_strengths", "fit_gaps", "fit_flags", "fit_model", "fit_scored_at"}
+
 // refreshTarget is what RefreshIfNewer reads of a posting before writing it.
 type refreshTarget struct {
 	CompanyName string
 	Location    string
 	PostedDate  string
 	HasDetails  bool
+	Unscored    bool
 	Current     bool
 }
 
@@ -131,7 +136,8 @@ type refreshTarget struct {
 // search card when details couldn't be read, must not stop an earlier complete one
 // still in flight from filling in what it lacked. Over a newer refresh, an older one
 // only fills in description, posted date, location or company where the row still has
-// none, so what neither overwrites is kept. Whether it changed the row.
+// none, and a fit assessment where the row has none, so what neither overwrites is
+// kept. Whether it changed the row.
 //
 // appliedFor, when set, works out the applied-before flag for the company the row
 // holds, for a refresh that carries none and so keeps the stored one. The row is
@@ -141,7 +147,7 @@ func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time
 	wrote := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var row refreshTarget
-		found := tx.Raw(`SELECT company_name, location, posted_date, description <> '' AS has_details,
+		found := tx.Raw(`SELECT company_name, location, posted_date, description <> '' AS has_details, fit_score IS NULL AS unscored,
 				(refreshed_at IS NULL OR refreshed_at <= ?) AS current
 			FROM discovered_jobs WHERE id = ? FOR UPDATE`, receivedAt, id).Scan(&row)
 		if found.Error != nil || found.RowsAffected == 0 {
@@ -162,6 +168,11 @@ func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time
 			for _, column := range fillableColumns {
 				if value, ok := fields[column]; ok && blank[column] {
 					update[column] = value
+				}
+			}
+			if _, ok := fields["fit_score"]; ok && row.Unscored {
+				for _, column := range fitColumns {
+					update[column] = fields[column]
 				}
 			}
 			// The flag belongs with the company it was worked out for.
