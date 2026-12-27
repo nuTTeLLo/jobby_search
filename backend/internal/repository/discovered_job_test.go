@@ -146,3 +146,43 @@ func TestACompanyLessRefreshFlagsTheCompanyTheRowHolds(t *testing.T) {
 		t.Error("an older request's flag must not undo a newer complete refresh's")
 	}
 }
+
+func TestAnOlderRefreshOnlyFillsWhatTheNewerOneLacked(t *testing.T) {
+	db := testDB(t)
+	repo := NewDiscoveredJobRepository(db)
+	job := &domain.DiscoveredJob{UserID: "u", ExternalID: "seek-fill-test", JobTitle: "Engineer",
+		DiscoveredAt: time.Now()}
+	if err := db.Create(job).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&domain.DiscoveredJob{}, "id = ?", job.ID) })
+	older := time.Now().UTC()
+	newer := older.Add(time.Second)
+	// The newer request, with details but no location, writes first.
+	if wrote, err := repo.RefreshIfNewer(job.ID, newer, map[string]interface{}{
+		"description": "new text", "apply_type": "external"}, true, nil); err != nil || !wrote {
+		t.Fatalf("newer: wrote=%v err=%v", wrote, err)
+	}
+	// The older one fills in the location, and changes nothing the newer one wrote.
+	if wrote, err := repo.RefreshIfNewer(job.ID, older, map[string]interface{}{
+		"description": "old text", "apply_type": "easy_apply", "location": "Melbourne VIC",
+		"company_name": "Acme", "applied_before": true}, true, nil); err != nil || !wrote {
+		t.Fatalf("older: wrote=%v err=%v", wrote, err)
+	}
+	var stored domain.DiscoveredJob
+	db.First(&stored, "id = ?", job.ID)
+	if stored.Description != "new text" || stored.ApplyType != "external" {
+		t.Errorf("the newer refresh was overwritten: %q %q", stored.Description, stored.ApplyType)
+	}
+	if stored.Location != "Melbourne VIC" || stored.CompanyName != "Acme" || !stored.AppliedBefore {
+		t.Errorf("blank columns not filled: %q %q %v", stored.Location, stored.CompanyName, stored.AppliedBefore)
+	}
+	if stored.RefreshedAt == nil || stored.RefreshedAt.Before(newer.Add(-time.Millisecond)) {
+		t.Errorf("refreshed_at moved back: %v", stored.RefreshedAt)
+	}
+	// Nothing left to fill: the older request changes nothing.
+	if wrote, err := repo.RefreshIfNewer(job.ID, older, map[string]interface{}{
+		"location": "Sydney NSW"}, false, nil); err != nil || wrote {
+		t.Fatalf("again: wrote=%v err=%v", wrote, err)
+	}
+}

@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"fmt"
 	"time"
 
 	"job-tracker-backend/internal/domain"
@@ -93,14 +94,14 @@ func (r *DiscoveredJobRepository) Create(job *domain.DiscoveredJob) error {
 func (r *DiscoveredJobRepository) CreateIfAbsent(job *domain.DiscoveredJob) (created bool, stored *domain.DiscoveredJob, err error) {
 	result := r.db.Clauses(clause.OnConflict{DoNothing: true}).Create(job)
 	if result.Error != nil {
-		return false, nil, result.Error
+		return false, nil, fmt.Errorf("insert discovered job %s: %w", job.ExternalID, result.Error)
 	}
 	if result.RowsAffected > 0 {
 		return true, job, nil
 	}
 	var existing domain.DiscoveredJob
 	if err := r.db.Where("user_id = ? AND external_id = ?", job.UserID, job.ExternalID).First(&existing).Error; err != nil {
-		return false, nil, err
+		return false, nil, fmt.Errorf("find discovered job %s stored concurrently: %w", job.ExternalID, err)
 	}
 	return false, &existing, nil
 }
@@ -111,38 +112,74 @@ func (r *DiscoveredJobRepository) UpdateFields(id string, fields map[string]inte
 	return r.db.Model(&domain.DiscoveredJob{}).Where("id = ?", id).Updates(fields).Error
 }
 
+// fillableColumns are the columns a refresh may fill in on a posting a newer complete
+// refresh has already written, while they are still blank there.
+var fillableColumns = []string{"description", "posted_date", "location", "company_name"}
+
+// refreshTarget is what RefreshIfNewer reads of a posting before writing it.
+type refreshTarget struct {
+	CompanyName string
+	Location    string
+	PostedDate  string
+	HasDetails  bool
+	Current     bool
+}
+
 // RefreshIfNewer applies a refresh to a posting only if no later complete refresh has
 // written it (refreshed_at is unset or not after receivedAt). Only a complete refresh
 // (one with the posting's details) records receivedAt: a partial one, sent from a
 // search card when details couldn't be read, must not stop an earlier complete one
-// still in flight from filling in what it lacked. Whether it applied.
+// still in flight from filling in what it lacked. Over a newer refresh, an older one
+// only fills in description, posted date, location or company where the row still has
+// none, so what neither overwrites is kept. Whether it changed the row.
 //
 // appliedFor, when set, works out the applied-before flag for the company the row
 // holds, for a refresh that carries none and so keeps the stored one. The row is
 // locked from that read to the write, so the flag always matches the company it is
 // stored beside, whatever other requests refresh the posting meanwhile.
 func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time, fields map[string]interface{}, complete bool, appliedFor func(company string) bool) (bool, error) {
-	if complete {
-		fields["refreshed_at"] = receivedAt
-	}
 	wrote := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
-		var row domain.DiscoveredJob
-		found := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id", "company_name").
-			Where("id = ? AND (refreshed_at IS NULL OR refreshed_at <= ?)", id, receivedAt).
-			Limit(1).Find(&row)
+		var row refreshTarget
+		found := tx.Raw(`SELECT company_name, location, posted_date, description <> '' AS has_details,
+				(refreshed_at IS NULL OR refreshed_at <= ?) AS current
+			FROM discovered_jobs WHERE id = ? FOR UPDATE`, receivedAt, id).Scan(&row)
 		if found.Error != nil || found.RowsAffected == 0 {
 			return found.Error
 		}
-		if appliedFor != nil {
-			fields["applied_before"] = appliedFor(row.CompanyName)
+		update := fields
+		if row.Current {
+			if complete {
+				update["refreshed_at"] = receivedAt
+			}
+			if appliedFor != nil {
+				update["applied_before"] = appliedFor(row.CompanyName)
+			}
+		} else {
+			blank := map[string]bool{"description": !row.HasDetails, "posted_date": row.PostedDate == "",
+				"location": row.Location == "", "company_name": row.CompanyName == ""}
+			update = map[string]interface{}{}
+			for _, column := range fillableColumns {
+				if value, ok := fields[column]; ok && blank[column] {
+					update[column] = value
+				}
+			}
+			// The flag belongs with the company it was worked out for.
+			if _, ok := update["company_name"]; ok {
+				update["applied_before"] = fields["applied_before"]
+			}
+			if len(update) == 0 {
+				return nil
+			}
 		}
-		result := tx.Model(&domain.DiscoveredJob{}).Where("id = ?", id).Updates(fields)
+		result := tx.Model(&domain.DiscoveredJob{}).Where("id = ?", id).Updates(update)
 		wrote = result.RowsAffected > 0
 		return result.Error
 	})
-	return wrote, err
+	if err != nil {
+		return false, fmt.Errorf("refresh discovered job %s: %w", id, err)
+	}
+	return wrote, nil
 }
 
 func (r *DiscoveredJobRepository) Dismiss(id, userID string) (*domain.DiscoveredJob, error) {

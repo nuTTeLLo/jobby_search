@@ -208,7 +208,8 @@ never count as a recent sign-in, so they can't register a passkey. The job-searc
 sweeps mint unscoped tokens, as they update job statuses. A refresh of a discovered
 posting only applies if no later complete refresh (one with the posting's description)
 has written it; `refreshed_at` holds the arrival time of the last complete one, so a
-request that finishes late can't undo a newer one, while a card-only refresh never
+request that finishes late can't undo a newer one (it only fills in a description,
+posted date, location or company the row still lacks), while a card-only refresh never
 blocks a complete one. A backend from before `refreshed_at` writes without updating it,
 so after running one against the database (a rollback), clear the marker before
 relying on the order again: stop every old backend and let in-flight ingests finish

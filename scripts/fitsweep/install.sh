@@ -60,7 +60,8 @@ if not u.netloc:
 if u.scheme == "https":
     sys.exit(0)
 try:
-    loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    # A zone (fe80::1%lo0) is no loopback to the sweep's net.ParseIP either.
+    loopback = host == "localhost" or ("%" not in host and ipaddress.ip_address(host).is_loopback)
 except ValueError:
     loopback = False
 sys.exit(0 if u.scheme == "http" and loopback else 1)
