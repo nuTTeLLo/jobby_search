@@ -31,11 +31,15 @@ EOF
     exit 1
 fi
 
+# Read the settings as the wrapper (run.sh) does, by sourcing the file, so a comment
+# or quotes after a value mean the same here as at run time. The file is the user's
+# own and runs every morning anyway; a subshell keeps it out of this script.
+setting() { (set -a; . "$config" >/dev/null 2>&1; eval "printf '%s' \"\${$1:-}\""); }
 # fitsweep exits on any of these being blank, so refuse to install a job that
 # would fail every run. Only reads the file; never changes it.
 blank=()
 for name in TRACKER_URL TRACKER_USER_ID TRACKER_EMAIL; do
-    grep -Eq "^${name}=.+" "$config" || blank+=("$name")
+    [ -n "$(setting "$name")" ] || blank+=("$name")
 done
 if [ ${#blank[@]} -gt 0 ]; then
     echo "Set ${blank[*]} in $config, then run this again." >&2
@@ -43,7 +47,7 @@ if [ ${#blank[@]} -gt 0 ]; then
 fi
 # The sweep refuses a tracker it would send its token to in the clear (https only, or
 # http on this machine), so refuse to install over a working sweep with one.
-tracker_url="$(sed -n 's/^TRACKER_URL=//p' "$config" | tail -1 | tr -d "\"'")"
+tracker_url="$(setting TRACKER_URL)"
 # Same rule as checkTrackerURL in cmd/fitsweep: parse the URL, then allow https, or
 # http to localhost or any loopback address, however it is spelled.
 if ! python3 -I - "$tracker_url" <<'PY'
