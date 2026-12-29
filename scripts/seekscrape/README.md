@@ -1,8 +1,11 @@
 # Seek browser scrape
 
 Puts Seek's new postings on the Discovered page, as the cluster's board scrape
-does for LinkedIn and Indeed. It runs on this Mac at 09:15, after the 09:00 board
-scrape and before the 10:00 fit sweep, which scores what it adds.
+does for LinkedIn and Indeed. It runs on this Mac at 09:15 Melbourne time, wherever
+the Mac is, after the 09:00 board scrape and before the 10:00 fit sweep, which scores
+what it adds (launchd wakes it every 15 minutes with `--scheduled`, and
+`scripts/lib/schedule.sh` decides when the day's run is due; see the fit sweep's
+README). Its records are `~/.local/state/jobsearch/seekscrape.{started,done}`.
 
 Since mid-December 2026 Cloudflare refuses Seek's search to scripted clients: the
 cluster's JobSpy scraper and plain `curl` get 403 on every page, from home and

@@ -9,8 +9,27 @@
 # which keeps the job clear of the macOS network-volume prompt.
 #
 # Installed as ~/.local/bin/jobsearch-fitsweep by install.sh. Extra arguments go
-# to the sweep, e.g. `jobsearch-fitsweep --dry-run`.
+# to the sweep, e.g. `jobsearch-fitsweep --dry-run`. launchd runs it every 15 minutes
+# with --scheduled, and it only sweeps once a day, from 10:00 Melbourne time (see
+# scripts/lib/schedule.sh); run by hand, without it, it sweeps straight away.
 set -euo pipefail
+
+if [ "${1:-}" = "--scheduled" ]; then
+    shift
+    # shellcheck source=../lib/schedule.sh
+    . "$HOME/.local/share/jobsearch/schedule.sh"
+    # Not due: exit quietly, so the logs hold only real runs.
+    due=0
+    schedule_due fitsweep 1000 || due=$?
+    case $due in 0) ;; 1) exit 0 ;; *) exit 1 ;; esac
+    # The day's Seek scrape (09:15) adds postings to score: while it is still to finish,
+    # wait for it, for up to two hours, then score what is there.
+    if [ -e "$HOME/Library/LaunchAgents/com.jobbysearch.seekscrape.plist" ] &&
+        [ "$SCHEDULE_AGE" -lt 7200 ] && schedule_pending seekscrape 0915; then
+        exit 0
+    fi
+    schedule_mark fitsweep started
+fi
 
 export PATH="/etc/profiles/per-user/$USER/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 

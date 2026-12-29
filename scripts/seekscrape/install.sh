@@ -3,9 +3,10 @@
 # seek_browser.py, board_scrape.py and config.json under
 # ~/.local/share/jobsearch-seekscrape/releases (checked with an authenticated tracker
 # call, then switched to through the `current` symlink), a venv of its own, run.sh as
-# ~/.local/bin/jobsearch-seekscrape, and a LaunchAgent that runs it daily at 09:15,
-# after the cluster's 09:00 board scrape and before the 10:00 fit sweep. A Mac asleep
-# at 09:15 runs it on waking.
+# ~/.local/bin/jobsearch-seekscrape, and a LaunchAgent that runs it daily at 09:15
+# Melbourne time, wherever the Mac is, after the cluster's 09:00 board scrape and
+# before the 10:00 fit sweep. A Mac asleep at 09:15 runs it on waking, up to 12 hours
+# late (scripts/lib/schedule.sh).
 #
 # Re-run after pulling changes. Needs the fit sweep's ~/.config/jobsearch/fitsweep.env
 # (scripts/fitsweep/install.sh creates it) and Rex running: the scrape starts its own
@@ -93,6 +94,12 @@ fi
 rm -f "$app/current.new"  # a stale one, from an install that stopped here, would be followed by ln
 ln -s "$release" "$app/current.new"
 mv -fh "$app/current.new" "$app/current"
+# The schedule helper both wrappers source; replaced whole, so a wrapper starting
+# mid-install reads the old or the new one, never half of either.
+mkdir -p "$HOME/.local/share/jobsearch"
+install -m 644 "$repo/scripts/lib/schedule.sh" "$HOME/.local/share/jobsearch/schedule.sh.new"
+mv -f "$HOME/.local/share/jobsearch/schedule.sh.new" "$HOME/.local/share/jobsearch/schedule.sh"
+(. "$HOME/.local/share/jobsearch/schedule.sh" && schedule_seed seekscrape 0915)
 install -m 755 "$repo/scripts/seekscrape/run.sh" "$HOME/.local/bin/jobsearch-seekscrape.new"
 mv -f "$HOME/.local/bin/jobsearch-seekscrape.new" "$HOME/.local/bin/jobsearch-seekscrape"
 # The files of installs before releases, and old releases: all but the last two,
@@ -122,11 +129,12 @@ LABEL="$label" WRAPPER="$HOME/.local/bin/jobsearch-seekscrape" LOGS="$logs" \
 import os, plistlib, sys
 plistlib.dump({
     "Label": os.environ["LABEL"],
-    "ProgramArguments": [os.environ["WRAPPER"]],
+    "ProgramArguments": [os.environ["WRAPPER"], "--scheduled"],
     "RunAtLoad": False,
     "StandardErrorPath": os.environ["LOGS"] + "/seek_scrape.err.log",
     "StandardOutPath": os.environ["LOGS"] + "/seek_scrape.out.log",
-    "StartCalendarInterval": {"Hour": 9, "Minute": 15},
+    # Every 15 minutes; the wrapper runs the scrape when 09:15 Melbourne time is due.
+    "StartInterval": 900,
     "WorkingDirectory": os.environ["HOME"],
 }, sys.stdout.buffer)
 ' > "$plist.new"
@@ -143,5 +151,5 @@ else
         exit 1
     fi
 fi
-echo "Installed. Runs daily at 09:15. Try it now with: jobsearch-seekscrape --dry-run"
+echo "Installed. Runs daily at 09:15 Melbourne time. Try it now with: jobsearch-seekscrape --dry-run"
 echo "Logs: $logs/seek_scrape.{out,err}.log"

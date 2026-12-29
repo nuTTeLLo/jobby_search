@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Installs the fit sweep on this Mac: builds backend/cmd/fitsweep to
 # ~/.local/bin/fitsweep, installs run.sh as ~/.local/bin/jobsearch-fitsweep, and
-# loads a LaunchAgent that runs it daily at 10:00, an hour after the
-# cluster's 09:00 board scrape. A Mac asleep at 10:00 runs it on waking.
+# loads a LaunchAgent that runs it daily at 10:00 Melbourne time, wherever the Mac
+# is, an hour after the cluster's 09:00 board scrape and after the Mac's 09:15 Seek
+# scrape. A Mac asleep at 10:00 runs it on waking, up to 12 hours late
+# (scripts/lib/schedule.sh).
 #
 # Re-run after pulling changes to rebuild. Needs ~/.config/jobsearch/fitsweep.env
 # (see the README next to this script); it is created from a template if missing.
@@ -89,6 +91,12 @@ echo "Building fitsweep..."
 # Wrapper first, then swap the binary in whole: a new sweep needs the new
 # wrapper (it supplies CLAUDE_CODE_OAUTH_TOKEN), while an old sweep runs fine
 # under either, so a run that starts mid-install always gets a working pair.
+# The schedule helper both wrappers source; replaced whole, so a wrapper starting
+# mid-install reads the old or the new one, never half of either.
+mkdir -p "$HOME/.local/share/jobsearch"
+install -m 644 "$repo/scripts/lib/schedule.sh" "$HOME/.local/share/jobsearch/schedule.sh.new"
+mv -f "$HOME/.local/share/jobsearch/schedule.sh.new" "$HOME/.local/share/jobsearch/schedule.sh"
+(. "$HOME/.local/share/jobsearch/schedule.sh" && schedule_seed fitsweep 1000)
 install -m 755 "$repo/scripts/fitsweep/run.sh" "$HOME/.local/bin/jobsearch-fitsweep"
 mv -f "$HOME/.local/bin/fitsweep.new" "$HOME/.local/bin/fitsweep"
 mkdir -p "$logs"
@@ -103,6 +111,7 @@ cat > "$plist" <<EOF
 	<key>ProgramArguments</key>
 	<array>
 		<string>$HOME/.local/bin/jobsearch-fitsweep</string>
+		<string>--scheduled</string>
 	</array>
 	<key>RunAtLoad</key>
 	<false/>
@@ -110,13 +119,9 @@ cat > "$plist" <<EOF
 	<string>$logs/fit_sweep.err.log</string>
 	<key>StandardOutPath</key>
 	<string>$logs/fit_sweep.out.log</string>
-	<key>StartCalendarInterval</key>
-	<dict>
-		<key>Hour</key>
-		<integer>10</integer>
-		<key>Minute</key>
-		<integer>0</integer>
-	</dict>
+	<!-- Every 15 minutes; the wrapper sweeps when 10:00 Melbourne time is due. -->
+	<key>StartInterval</key>
+	<integer>900</integer>
 	<key>WorkingDirectory</key>
 	<string>$HOME</string>
 </dict>
@@ -125,5 +130,5 @@ EOF
 
 launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$plist"
-echo "Installed. Runs daily at 10:00. Try it now with: jobsearch-fitsweep --dry-run"
+echo "Installed. Runs daily at 10:00 Melbourne time. Try it now with: jobsearch-fitsweep --dry-run"
 echo "Logs: $logs/fit_sweep.{out,err}.log"
