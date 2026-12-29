@@ -25,11 +25,14 @@ if [ "${1:-}" = "--scheduled" ]; then
     schedule_due fitsweep 1000 || due=$?
     case $due in 0) ;; 1) exit 0 ;; *) exit 1 ;; esac
     # The day's Seek scrape (09:15) adds postings to score: while it is still to finish,
-    # wait for it, for up to two hours, then score what is there.
-    if [ -e "$HOME/Library/LaunchAgents/com.jobbysearch.seekscrape.plist" ] &&
-        [ "$SCHEDULE_AGE" -lt 7200 ]; then
+    # wait for it, for up to two hours, then score what is there. Its records are where
+    # its own LaunchAgent says; one without SCHEDULE_STATE is from before this schedule
+    # and keeps no records, so there is nothing to wait on (rerun its installer).
+    seek_state="$(plutil -extract EnvironmentVariables.SCHEDULE_STATE raw -o - \
+        "$HOME/Library/LaunchAgents/com.jobbysearch.seekscrape.plist" 2>/dev/null || true)"
+    if [ -n "$seek_state" ] && [ "$SCHEDULE_AGE" -lt 7200 ]; then
         pending=0
-        schedule_pending seekscrape 0915 || pending=$?
+        SCHEDULE_STATE="$seek_state" schedule_pending seekscrape 0915 || pending=$?
         case $pending in 0) exit 0 ;; 1) ;; *) exit 1 ;; esac
     fi
 fi

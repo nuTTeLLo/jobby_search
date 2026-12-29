@@ -39,7 +39,9 @@ asks for it (`--sites seek`), should Seek lift the block.
    survived step 2, which keeps the per-posting requests to LinkedIn and Seek small.
    The same requests return each posting's description (Indeed's is in the search
    result), which is sent with the posting. The tracker keeps it for the **fit
-   sweep**, which scores each posting against your profile at 10:00 on the Mac
+   sweep**, which scores each posting against your profile on the Mac from 10:00
+   Melbourne time (whatever the Mac's own timezone), later if it waits for the Mac's
+   Seek scrape to finish
    (`scripts/fitsweep/`); nothing here talks to Claude.
 4. POSTs the batch to `POST /api/discovered-jobs` with a short-lived HS256 token minted
    from `JWT_SECRET`, including `apply_url` — the employer's own application page,

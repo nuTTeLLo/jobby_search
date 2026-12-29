@@ -4,7 +4,10 @@ Scores the Discovered page's new postings against your fit profile (the Profile
 page), stores each score in the tracker, and sends a Telegram "top fits today"
 message. Runs on this Mac at 10:00 Melbourne time, an hour after the cluster's 09:00 board
 scrape (which has taken up to ~47 min; an earlier slot raced it and found nothing), using the Claude Code CLI on your Claude subscription.
-It waits, for up to two hours, for the day's 09:15 Seek scrape to finish first.
+It waits, for up to two hours, for the day's 09:15 Seek scrape to finish first. It finds
+Seek's records through Seek's LaunchAgent, so after pulling this schedule, rerun both
+installers: a Seek install from before it keeps no records, and the sweep then doesn't
+wait for it.
 
 The time holds wherever the Mac is: launchd wakes the job every 15 minutes
 (`jobsearch-fitsweep --scheduled`), and `scripts/lib/schedule.sh` runs the sweep once
