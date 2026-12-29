@@ -46,6 +46,13 @@ for tool in terminal-browser rex fnox; do
         { echo "$tool is not on the launcher's PATH ($launcher_path)." >&2; exit 1; }
 done
 
+# Reloading the LaunchAgent stops a run in progress, and the first install of this
+# schedule would also record that run as done: wait for it to finish instead.
+if launchctl print "gui/$(id -u)/$label" 2>/dev/null | grep -q "state = running"; then
+    echo "The Seek scrape is running now; run this again once it has finished." >&2
+    exit 1
+fi
+
 python="$(command -v python3)"
 mkdir -p "$app/releases" "$logs" "$HOME/.local/bin" "$(dirname "$plist")"
 
@@ -101,10 +108,11 @@ mkdir -p "$HOME/.local/share/jobsearch"
 helper_tmp="$(mktemp "$HOME/.local/share/jobsearch/schedule.sh.XXXXXX")"
 install -m 644 "$repo/scripts/lib/schedule.sh" "$helper_tmp"
 mv -f "$helper_tmp" "$HOME/.local/share/jobsearch/schedule.sh"
-(. "$HOME/.local/share/jobsearch/schedule.sh" && schedule_seed seekscrape 0915)
-# The records' directory as this install resolved it, given to the job, so the wrapper
-# reads the records seeded here whatever launchd's environment is.
-schedule_state="$(. "$HOME/.local/share/jobsearch/schedule.sh" && printf '%s' "$SCHEDULE_STATE")"
+# The records' directory as this install resolves it (absolute, or the install stops),
+# given to the job, so the wrapper reads the records seeded here whatever launchd's
+# environment is.
+schedule_state="$(. "$HOME/.local/share/jobsearch/schedule.sh" && schedule_state_dir)"
+(. "$HOME/.local/share/jobsearch/schedule.sh" && SCHEDULE_STATE="$schedule_state" schedule_seed seekscrape 0915)
 install -m 755 "$repo/scripts/seekscrape/run.sh" "$HOME/.local/bin/jobsearch-seekscrape.new"
 mv -f "$HOME/.local/bin/jobsearch-seekscrape.new" "$HOME/.local/bin/jobsearch-seekscrape"
 # The files of installs before releases, and old releases: all but the last two,

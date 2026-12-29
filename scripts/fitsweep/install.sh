@@ -86,6 +86,13 @@ then
     exit 1
 fi
 
+# Reloading the LaunchAgent stops a run in progress, and the first install of this
+# schedule would also record that run as done: wait for it to finish instead.
+if launchctl print "gui/$(id -u)/$label" 2>/dev/null | grep -q "state = running"; then
+    echo "The fit sweep is running now; run this again once it has finished." >&2
+    exit 1
+fi
+
 echo "Building fitsweep..."
 (cd "$repo/backend" && go build -o "$HOME/.local/bin/fitsweep.new" ./cmd/fitsweep)
 # Wrapper first, then swap the binary in whole: a new sweep needs the new
@@ -98,10 +105,11 @@ mkdir -p "$HOME/.local/share/jobsearch"
 helper_tmp="$(mktemp "$HOME/.local/share/jobsearch/schedule.sh.XXXXXX")"
 install -m 644 "$repo/scripts/lib/schedule.sh" "$helper_tmp"
 mv -f "$helper_tmp" "$HOME/.local/share/jobsearch/schedule.sh"
-(. "$HOME/.local/share/jobsearch/schedule.sh" && schedule_seed fitsweep 1000)
-# The records' directory as this install resolved it, given to the job, so the wrapper
-# reads the records seeded here whatever launchd's environment is.
-schedule_state="$(. "$HOME/.local/share/jobsearch/schedule.sh" && printf '%s' "$SCHEDULE_STATE")"
+# The records' directory as this install resolves it (absolute, or the install stops),
+# given to the job, so the wrapper reads the records seeded here whatever launchd's
+# environment is.
+schedule_state="$(. "$HOME/.local/share/jobsearch/schedule.sh" && schedule_state_dir)"
+(. "$HOME/.local/share/jobsearch/schedule.sh" && SCHEDULE_STATE="$schedule_state" schedule_seed fitsweep 1000)
 install -m 755 "$repo/scripts/fitsweep/run.sh" "$HOME/.local/bin/jobsearch-fitsweep"
 mv -f "$HOME/.local/bin/fitsweep.new" "$HOME/.local/bin/fitsweep"
 mkdir -p "$logs"

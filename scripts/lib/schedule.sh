@@ -61,9 +61,21 @@ schedule_due() {
         [ "$SCHEDULE_AGE" -le $((hours * 3600)) ]
 }
 
+# schedule_state_dir prints the records' directory, which must be absolute: a relative
+# one would mean one place to the installer and another to launchd (working directory
+# $HOME). Status 2, with a message, otherwise.
+schedule_state_dir() {
+    case "$SCHEDULE_STATE" in
+        /*) printf '%s\n' "$SCHEDULE_STATE" ;;
+        *) echo "schedule: the records' directory must be an absolute path, not '$SCHEDULE_STATE' (see SCHEDULE_STATE and XDG_STATE_HOME)" >&2
+           return 2 ;;
+    esac
+}
+
 # schedule_mark NAME started|done records that NAME's current slot (SCHEDULE_DAY,
 # from schedule_due) has started or finished.
 schedule_mark() {
+    schedule_state_dir >/dev/null || return 2
     mkdir -p "$SCHEDULE_STATE" && printf '%s\n' "$SCHEDULE_DAY" > "$SCHEDULE_STATE/$1.$2"
 }
 

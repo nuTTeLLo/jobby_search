@@ -79,6 +79,10 @@ if [ -n "$scheduled" ] && [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
         echo "fitsweep: still no CLAUDE_CODE_OAUTH_TOKEN; trying again at the next wake" >&2
         exit 1
     fi
+    # Only once the sweep can run to report it: otherwise the record would stand for a
+    # refusal that never went out.
+    [ -x "$HOME/.local/bin/fitsweep" ] ||
+        { echo "fitsweep: $HOME/.local/bin/fitsweep is missing or not executable" >&2; exit 1; }
     schedule_mark fitsweep notified
     scheduled=""  # this run only reports the missing token
 fi

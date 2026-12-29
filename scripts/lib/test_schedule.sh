@@ -111,5 +111,12 @@ SCHEDULE_DAY=2026-12-20 schedule_mark seekscrape "done"
 schedule_seed seekscrape 0915
 [ "$(cat "$SCHEDULE_STATE/seekscrape.started")" = 2026-12-29 ] || fail "a half seed was not retried"
 
+# A relative records directory is refused: it would differ between install and launchd.
+SCHEDULE_STATE="relative/dir"
+expect 2 "relative directory: status 2" schedule_state_dir 2>/dev/null
+expect 2 "relative directory: nothing marked" schedule_mark seekscrape "started" 2>/dev/null
+[ -e relative/dir ] && fail "a relative directory was created"
+fresh
+
 [ "$failures" -eq 0 ] && echo "schedule.sh: all tests passed"
 exit "$failures"
