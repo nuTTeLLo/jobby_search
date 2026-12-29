@@ -85,5 +85,15 @@ expect 2 "unworkable slot: status 2" schedule_due seekscrape 0915 2>/dev/null
 SCHEDULE_NOW="$(mel "2026-12-29 09:20")"
 expect 2 "malformed slot time: status 2" schedule_due seekscrape 9x15 2>/dev/null
 
+fresh
+expect 2 "unworkable slot: seeding fails" schedule_seed seekscrape 9x15 2>/dev/null
+[ -e "$SCHEDULE_STATE/seekscrape.started" ] || [ -e "$SCHEDULE_STATE/seekscrape.done" ] &&
+    fail "a failed seed wrote a record"
+expect 2 "unworkable slot: pending is an error" schedule_pending seekscrape 9x15 2>/dev/null
+# schedule_pending leaves the caller's slot alone.
+SCHEDULE_DAY=keep SCHEDULE_AGE=keep
+schedule_pending seekscrape 0915
+[ "$SCHEDULE_DAY:$SCHEDULE_AGE" = keep:keep ] || fail "schedule_pending changed the caller's slot"
+
 [ "$failures" -eq 0 ] && echo "schedule.sh: all tests passed"
 exit "$failures"

@@ -25,8 +25,10 @@ if [ "${1:-}" = "--scheduled" ]; then
     # The day's Seek scrape (09:15) adds postings to score: while it is still to finish,
     # wait for it, for up to two hours, then score what is there.
     if [ -e "$HOME/Library/LaunchAgents/com.jobbysearch.seekscrape.plist" ] &&
-        [ "$SCHEDULE_AGE" -lt 7200 ] && schedule_pending seekscrape 0915; then
-        exit 0
+        [ "$SCHEDULE_AGE" -lt 7200 ]; then
+        pending=0
+        schedule_pending seekscrape 0915 || pending=$?
+        case $pending in 0) exit 0 ;; 1) ;; *) exit 1 ;; esac
     fi
     schedule_mark fitsweep started
 fi

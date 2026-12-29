@@ -32,6 +32,17 @@ schedule_slot() {
     printf '%s %s\n' "$day" "$slot"
 }
 
+# schedule_read_slot NAME HHMM sets SCHEDULE_DAY and SCHEDULE_SLOT from schedule_slot,
+# or prints why not and returns 2: an undetermined slot is an error, never "not due".
+schedule_read_slot() {
+    read -r SCHEDULE_DAY SCHEDULE_SLOT <<<"$(schedule_slot "$2")"
+    case "$SCHEDULE_DAY:$SCHEDULE_SLOT" in
+        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]:[0-9]*) return 0 ;;
+    esac
+    echo "schedule: cannot work out the $2 $SCHEDULE_TZ slot for $1" >&2
+    return 2
+}
+
 # schedule_due NAME HHMM [HOURS] succeeds when NAME's latest HH:MM slot has not been
 # started and began at most HOURS (default 12) ago: a Mac asleep through it catches up
 # on waking, but not so late that it runs twice close together. Sets SCHEDULE_DAY,
@@ -40,11 +51,7 @@ schedule_slot() {
 # its job would stop running without a word.
 schedule_due() {
     local name="$1" at="$2" hours="${3:-12}"
-    read -r SCHEDULE_DAY SCHEDULE_SLOT <<<"$(schedule_slot "$at")"
-    case "$SCHEDULE_DAY:$SCHEDULE_SLOT" in
-        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]:[0-9]*) ;;
-        *) echo "schedule: cannot work out the $at $SCHEDULE_TZ slot for $name" >&2; return 2 ;;
-    esac
+    schedule_read_slot "$name" "$at" || return 2
     SCHEDULE_AGE=$(($(schedule_now) - SCHEDULE_SLOT))
     [ "$(cat "$SCHEDULE_STATE/$name.started" 2>/dev/null)" != "$SCHEDULE_DAY" ] &&
         [ "$SCHEDULE_AGE" -le $((hours * 3600)) ]
@@ -57,13 +64,15 @@ schedule_mark() {
 }
 
 # schedule_pending NAME HHMM succeeds while NAME's latest slot is still to finish:
-# started and not done, or not yet started while it can still start.
+# started and not done, or not yet started while it can still start. Status 2 when
+# its slot cannot be worked out. Leaves the caller's SCHEDULE_* alone.
 schedule_pending() {
-    local name="$1" at="$2" day _slot
-    read -r day _slot <<<"$(schedule_slot "$at")"
+    local name="$1" at="$2" day SCHEDULE_DAY SCHEDULE_SLOT SCHEDULE_AGE
+    schedule_read_slot "$name" "$at" || return 2
+    day="$SCHEDULE_DAY"
     [ "$(cat "$SCHEDULE_STATE/$name.done" 2>/dev/null)" = "$day" ] && return 1
     [ "$(cat "$SCHEDULE_STATE/$name.started" 2>/dev/null)" = "$day" ] && return 0
-    (schedule_due "$name" "$at")
+    schedule_due "$name" "$at"
 }
 
 # schedule_seed NAME HHMM, for install.sh: with no record yet (a first install, or one
@@ -71,6 +80,6 @@ schedule_pending() {
 # set off a catch-up run of a slot the old calendar schedule already ran.
 schedule_seed() {
     [ -e "$SCHEDULE_STATE/$1.started" ] && return 0
-    read -r SCHEDULE_DAY _ <<<"$(schedule_slot "$2")"
+    schedule_read_slot "$1" "$2" || return 2
     schedule_mark "$1" "started" && schedule_mark "$1" "done"
 }

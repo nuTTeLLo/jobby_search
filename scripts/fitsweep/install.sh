@@ -94,8 +94,10 @@ echo "Building fitsweep..."
 # The schedule helper both wrappers source; replaced whole, so a wrapper starting
 # mid-install reads the old or the new one, never half of either.
 mkdir -p "$HOME/.local/share/jobsearch"
-install -m 644 "$repo/scripts/lib/schedule.sh" "$HOME/.local/share/jobsearch/schedule.sh.new"
-mv -f "$HOME/.local/share/jobsearch/schedule.sh.new" "$HOME/.local/share/jobsearch/schedule.sh"
+# A temporary file of this install's own, so the two installers never share one.
+helper_tmp="$(mktemp "$HOME/.local/share/jobsearch/schedule.sh.XXXXXX")"
+install -m 644 "$repo/scripts/lib/schedule.sh" "$helper_tmp"
+mv -f "$helper_tmp" "$HOME/.local/share/jobsearch/schedule.sh"
 (. "$HOME/.local/share/jobsearch/schedule.sh" && schedule_seed fitsweep 1000)
 install -m 755 "$repo/scripts/fitsweep/run.sh" "$HOME/.local/bin/jobsearch-fitsweep"
 mv -f "$HOME/.local/bin/fitsweep.new" "$HOME/.local/bin/fitsweep"
