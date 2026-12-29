@@ -99,6 +99,9 @@ helper_tmp="$(mktemp "$HOME/.local/share/jobsearch/schedule.sh.XXXXXX")"
 install -m 644 "$repo/scripts/lib/schedule.sh" "$helper_tmp"
 mv -f "$helper_tmp" "$HOME/.local/share/jobsearch/schedule.sh"
 (. "$HOME/.local/share/jobsearch/schedule.sh" && schedule_seed fitsweep 1000)
+# The records' directory as this install resolved it, given to the job, so the wrapper
+# reads the records seeded here whatever launchd's environment is.
+schedule_state="$(. "$HOME/.local/share/jobsearch/schedule.sh" && printf '%s' "$SCHEDULE_STATE")"
 install -m 755 "$repo/scripts/fitsweep/run.sh" "$HOME/.local/bin/jobsearch-fitsweep"
 mv -f "$HOME/.local/bin/fitsweep.new" "$HOME/.local/bin/fitsweep"
 mkdir -p "$logs"
@@ -115,6 +118,11 @@ cat > "$plist" <<EOF
 		<string>$HOME/.local/bin/jobsearch-fitsweep</string>
 		<string>--scheduled</string>
 	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>SCHEDULE_STATE</key>
+		<string>$schedule_state</string>
+	</dict>
 	<key>RunAtLoad</key>
 	<false/>
 	<key>StandardErrorPath</key>

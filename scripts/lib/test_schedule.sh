@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034  # SCHEDULE_NOW and SCHEDULE_DAY are read by the sourced functions
 # Tests for schedule.sh: bash scripts/lib/test_schedule.sh (macOS date). Each case gets
 # a fresh state directory under one temporary directory, which the system clears.
 set -uo pipefail
-# shellcheck disable=SC2034  # SCHEDULE_NOW and SCHEDULE_DAY are read by the sourced functions
 here="$(cd "$(dirname "$0")" && pwd)"
 base="$(mktemp -d)"
 . "$here/schedule.sh"
@@ -20,13 +20,13 @@ mel() { TZ=Australia/Melbourne date -j -f "%Y-%m-%d %H:%M:%S" "$1:00" +%s; }
 # Whatever the Mac's own timezone, the slot is 09:15 Melbourne.
 for tz in Australia/Melbourne Asia/Singapore UTC America/Los_Angeles; do
     SCHEDULE_NOW="$(mel "2026-12-29 09:20")"
-    read -r day slot <<<"$(TZ="$tz" schedule_slot 0915)"
+    read -r day slot _ <<<"$(TZ="$tz" schedule_slot 0915)"
     [ "$day" = 2026-12-29 ] && [ "$slot" = "$(mel "2026-12-29 09:15")" ] || fail "slot with the Mac in $tz is $day $slot"
 done
 
 # Before 09:15 the latest slot is the day before, across a month end too.
 SCHEDULE_NOW="$(mel "2027-01-01 08:00")"
-read -r day _ <<<"$(schedule_slot 0915)"
+read -r day _ _ <<<"$(schedule_slot 0915)"
 [ "$day" = 2026-12-31 ] || fail "before the slot on 1 January got $day"
 
 # Due once from the slot, then not again until the next day's.
@@ -51,7 +51,7 @@ expect 1 "no catch-up after 12 hours" schedule_due seekscrape 0915
 
 # Daylight saving ends on 4 April 2027: the slot stays 09:15 Melbourne, now 23:15 UTC.
 SCHEDULE_NOW="$(mel "2027-04-04 09:20")"
-read -r day slot <<<"$(schedule_slot 0915)"
+read -r day slot _ <<<"$(schedule_slot 0915)"
 [ "$slot" = "$(mel "2027-04-04 09:15")" ] || fail "slot on the DST change is $day $slot"
 [ "$(TZ=UTC date -r "$slot" +%H:%M)" = 23:15 ] || fail "09:15 AEST is not 23:15 UTC"
 
@@ -94,6 +94,22 @@ expect 2 "unworkable slot: pending is an error" schedule_pending seekscrape 9x15
 SCHEDULE_DAY=keep SCHEDULE_AGE=keep
 schedule_pending seekscrape 0915
 [ "$SCHEDULE_DAY:$SCHEDULE_AGE" = keep:keep ] || fail "schedule_pending changed the caller's slot"
+
+# The age comes from the same clock reading as the slot: a clock that can't be read
+# is an error, never a negative age that passes the catch-up limit.
+fresh
+SCHEDULE_NOW="17x"
+expect 2 "unreadable clock: status 2" schedule_due seekscrape 0915 2>/dev/null
+SCHEDULE_NOW="$(mel "2026-12-29 21:20")"
+schedule_due seekscrape 0915
+[ "$SCHEDULE_AGE" = $((12 * 3600 + 5 * 60)) ] || fail "age is $SCHEDULE_AGE"
+
+# A seed that wrote done but not started is retried by the next install.
+fresh
+SCHEDULE_NOW="$(mel "2026-12-29 13:00")"
+SCHEDULE_DAY=2026-12-20 schedule_mark seekscrape "done"
+schedule_seed seekscrape 0915
+[ "$(cat "$SCHEDULE_STATE/seekscrape.started")" = 2026-12-29 ] || fail "a half seed was not retried"
 
 [ "$failures" -eq 0 ] && echo "schedule.sh: all tests passed"
 exit "$failures"

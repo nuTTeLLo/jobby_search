@@ -19,25 +19,29 @@ SCHEDULE_STATE="${SCHEDULE_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/jobsearc
 schedule_now() { printf '%s\n' "${SCHEDULE_NOW:-$(date +%s)}"; }
 
 # schedule_slot HHMM prints the Melbourne date and the epoch second of the latest
-# HH:MM in Melbourne at or before now.
+# HH:MM in Melbourne at or before now, and now itself: one clock reading for both the
+# slot and its age. Prints nothing, and fails, when the clock can't be read.
 schedule_slot() {
     local now day slot
     now="$(schedule_now)"
+    case "$now" in "" | *[!0-9]*) return 2 ;; esac
     day="$(TZ="$SCHEDULE_TZ" date -r "$now" +%Y-%m-%d)"
     slot="$(TZ="$SCHEDULE_TZ" date -j -f "%Y-%m-%d %H%M%S" "$day ${1}00" +%s)"
     if [ "$slot" -gt "$now" ]; then
         day="$(TZ="$SCHEDULE_TZ" date -j -v-1d -f "%Y-%m-%d %H%M%S" "$day 120000" +%Y-%m-%d)"
         slot="$(TZ="$SCHEDULE_TZ" date -j -f "%Y-%m-%d %H%M%S" "$day ${1}00" +%s)"
     fi
-    printf '%s %s\n' "$day" "$slot"
+    printf '%s %s %s\n' "$day" "$slot" "$now"
 }
 
-# schedule_read_slot NAME HHMM sets SCHEDULE_DAY and SCHEDULE_SLOT from schedule_slot,
-# or prints why not and returns 2: an undetermined slot is an error, never "not due".
+# schedule_read_slot NAME HHMM sets SCHEDULE_DAY, SCHEDULE_SLOT and SCHEDULE_AT (the
+# clock reading they came from) from schedule_slot, or prints why not and returns 2:
+# an undetermined slot is an error, never "not due".
 schedule_read_slot() {
-    read -r SCHEDULE_DAY SCHEDULE_SLOT <<<"$(schedule_slot "$2")"
-    case "$SCHEDULE_DAY:$SCHEDULE_SLOT" in
-        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]:[0-9]*) return 0 ;;
+    read -r SCHEDULE_DAY SCHEDULE_SLOT SCHEDULE_AT <<<"$(schedule_slot "$2")"
+    case "$SCHEDULE_DAY:$SCHEDULE_SLOT:$SCHEDULE_AT" in
+        *[!0-9:-]* | *::* | :* | *:) ;;
+        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]:[0-9]*:[0-9]*) return 0 ;;
     esac
     echo "schedule: cannot work out the $2 $SCHEDULE_TZ slot for $1" >&2
     return 2
@@ -52,7 +56,7 @@ schedule_read_slot() {
 schedule_due() {
     local name="$1" at="$2" hours="${3:-12}"
     schedule_read_slot "$name" "$at" || return 2
-    SCHEDULE_AGE=$(($(schedule_now) - SCHEDULE_SLOT))
+    SCHEDULE_AGE=$((SCHEDULE_AT - SCHEDULE_SLOT))
     [ "$(cat "$SCHEDULE_STATE/$name.started" 2>/dev/null)" != "$SCHEDULE_DAY" ] &&
         [ "$SCHEDULE_AGE" -le $((hours * 3600)) ]
 }
@@ -67,7 +71,7 @@ schedule_mark() {
 # started and not done, or not yet started while it can still start. Status 2 when
 # its slot cannot be worked out. Leaves the caller's SCHEDULE_* alone.
 schedule_pending() {
-    local name="$1" at="$2" day SCHEDULE_DAY SCHEDULE_SLOT SCHEDULE_AGE
+    local name="$1" at="$2" day SCHEDULE_DAY SCHEDULE_SLOT SCHEDULE_AT SCHEDULE_AGE
     schedule_read_slot "$name" "$at" || return 2
     day="$SCHEDULE_DAY"
     [ "$(cat "$SCHEDULE_STATE/$name.done" 2>/dev/null)" = "$day" ] && return 1
@@ -81,5 +85,7 @@ schedule_pending() {
 schedule_seed() {
     [ -e "$SCHEDULE_STATE/$1.started" ] && return 0
     schedule_read_slot "$1" "$2" || return 2
-    schedule_mark "$1" "started" && schedule_mark "$1" "done"
+    # done first: if writing started then fails, there is still no started record, so
+    # the next install seeds again rather than leave a run that never finishes.
+    schedule_mark "$1" "done" && schedule_mark "$1" "started"
 }

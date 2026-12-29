@@ -122,5 +122,7 @@ if [ "$status" -ne 0 ]; then
     status=$?
 fi
 # Done, pass or fail: the fit sweep waits for this before scoring the day's postings.
-[ -n "$scheduled" ] && schedule_mark seekscrape "done"
+if [ -n "$scheduled" ] && ! schedule_mark seekscrape "done"; then
+    echo "seekscrape: could not record the run as done; the fit sweep will wait for its two-hour limit" >&2
+fi
 exit "$status"

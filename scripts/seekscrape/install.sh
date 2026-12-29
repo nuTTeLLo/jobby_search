@@ -102,6 +102,9 @@ helper_tmp="$(mktemp "$HOME/.local/share/jobsearch/schedule.sh.XXXXXX")"
 install -m 644 "$repo/scripts/lib/schedule.sh" "$helper_tmp"
 mv -f "$helper_tmp" "$HOME/.local/share/jobsearch/schedule.sh"
 (. "$HOME/.local/share/jobsearch/schedule.sh" && schedule_seed seekscrape 0915)
+# The records' directory as this install resolved it, given to the job, so the wrapper
+# reads the records seeded here whatever launchd's environment is.
+schedule_state="$(. "$HOME/.local/share/jobsearch/schedule.sh" && printf '%s' "$SCHEDULE_STATE")"
 install -m 755 "$repo/scripts/seekscrape/run.sh" "$HOME/.local/bin/jobsearch-seekscrape.new"
 mv -f "$HOME/.local/bin/jobsearch-seekscrape.new" "$HOME/.local/bin/jobsearch-seekscrape"
 # The files of installs before releases, and old releases: all but the last two,
@@ -126,12 +129,13 @@ ls -1d "$app"/releases/*/ | sort | sed '$d' | sed '$d' | while read -r old; do
 done
 
 # plistlib writes it, so a path with &, < or > in it is escaped, not broken XML.
-LABEL="$label" WRAPPER="$HOME/.local/bin/jobsearch-seekscrape" LOGS="$logs" \
+LABEL="$label" WRAPPER="$HOME/.local/bin/jobsearch-seekscrape" LOGS="$logs" SCHEDULE_STATE="$schedule_state" \
     "$app/venv/bin/python" -I -c '
 import os, plistlib, sys
 plistlib.dump({
     "Label": os.environ["LABEL"],
     "ProgramArguments": [os.environ["WRAPPER"], "--scheduled"],
+    "EnvironmentVariables": {"SCHEDULE_STATE": os.environ["SCHEDULE_STATE"]},
     "RunAtLoad": False,
     "StandardErrorPath": os.environ["LOGS"] + "/seek_scrape.err.log",
     "StandardOutPath": os.environ["LOGS"] + "/seek_scrape.out.log",

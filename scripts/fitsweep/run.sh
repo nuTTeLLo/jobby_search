@@ -14,8 +14,10 @@
 # scripts/lib/schedule.sh); run by hand, without it, it sweeps straight away.
 set -euo pipefail
 
+scheduled=""
 if [ "${1:-}" = "--scheduled" ]; then
     shift
+    scheduled=1
     # shellcheck source=../lib/schedule.sh
     . "$HOME/.local/share/jobsearch/schedule.sh"
     # Not due: exit quietly, so the logs hold only real runs.
@@ -30,7 +32,6 @@ if [ "${1:-}" = "--scheduled" ]; then
         schedule_pending seekscrape 0915 || pending=$?
         case $pending in 0) exit 0 ;; 1) ;; *) exit 1 ;; esac
     fi
-    schedule_mark fitsweep started
 fi
 
 export PATH="/etc/profiles/per-user/$USER/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
@@ -67,4 +68,7 @@ CLAUDE_CODE_OAUTH_TOKEN="$(fnox get CLAUDE_CODE_OAUTH_TOKEN || true)"
 export CLAUDE_CODE_OAUTH_TOKEN
 
 echo "=== fit sweep $(date '+%Y-%m-%d %H:%M %Z')"
+# Recorded only now, once setup has worked: a setup failure leaves the slot open for
+# the next wake. The sweep itself runs once, pass or fail.
+[ -z "$scheduled" ] || schedule_mark fitsweep started
 exec "$HOME/.local/bin/fitsweep" "$@"

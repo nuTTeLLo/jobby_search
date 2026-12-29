@@ -9,9 +9,12 @@ It waits, for up to two hours, for the day's 09:15 Seek scrape to finish first.
 The time holds wherever the Mac is: launchd wakes the job every 15 minutes
 (`jobsearch-fitsweep --scheduled`), and `scripts/lib/schedule.sh` runs the sweep once
 a day from 10:00 in Australia/Melbourne, catching up on waking if the Mac slept through
-it (up to 12 hours late). Its record is `~/.local/state/jobsearch/fitsweep.started`:
-delete it to have the next wake run again. Run by hand, `jobsearch-fitsweep` sweeps
-straight away.
+it (up to 12 hours late). Its record is `fitsweep.started` in
+`~/.local/state/jobsearch` by default (`$XDG_STATE_HOME/jobsearch` if that is set, or
+`$SCHEDULE_STATE`; the installer writes the directory it used into the LaunchAgent).
+Deleting the record lets a later wake run the day's sweep again, but only within those
+12 hours, and still after the Seek scrape's wait. For a sweep now, run
+`jobsearch-fitsweep` by hand: it sweeps straight away and leaves the record alone.
 
 It runs here rather than in the cluster because one `claude -p` run peaks around
 300 MB, against the backend pod's 96Mi limit on a node already near its memory.
