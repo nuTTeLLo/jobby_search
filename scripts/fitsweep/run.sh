@@ -15,6 +15,8 @@
 set -euo pipefail
 
 scheduled=""
+# --scheduled is for the LaunchAgent alone: launchd never starts a job while its last
+# run is still going, which is what keeps two wakes from both taking one slot.
 if [ "${1:-}" = "--scheduled" ]; then
     shift
     scheduled=1
@@ -69,6 +71,17 @@ export JWT_SECRET
 # stays on stderr: a decryption or provider failure is not fixed by a new token.
 CLAUDE_CODE_OAUTH_TOKEN="$(fnox get CLAUDE_CODE_OAUTH_TOKEN || true)"
 export CLAUDE_CODE_OAUTH_TOKEN
+
+if [ -n "$scheduled" ] && [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+    # No token yet: leave the slot open, so a later wake sweeps once fnox has it again.
+    # The sweep's Telegram refusal goes out once a slot, not at every wake.
+    if [ "$(cat "$SCHEDULE_STATE/fitsweep.notified" 2>/dev/null)" = "$SCHEDULE_DAY" ]; then
+        echo "fitsweep: still no CLAUDE_CODE_OAUTH_TOKEN; trying again at the next wake" >&2
+        exit 1
+    fi
+    schedule_mark fitsweep notified
+    scheduled=""  # this run only reports the missing token
+fi
 
 echo "=== fit sweep $(date '+%Y-%m-%d %H:%M %Z')"
 # Recorded only now, once setup has worked: a setup failure leaves the slot open for

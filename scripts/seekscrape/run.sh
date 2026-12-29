@@ -16,6 +16,8 @@ app="$HOME/.local/share/jobsearch-seekscrape"
 export PATH="/opt/homebrew/bin:/etc/profiles/per-user/$USER/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 
 scheduled=""
+# --scheduled is for the LaunchAgent alone: launchd never starts a job while its last
+# run is still going, which is what keeps two wakes from both taking one slot.
 if [ "${1:-}" = "--scheduled" ]; then
     shift
     # shellcheck source=../lib/schedule.sh
