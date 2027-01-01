@@ -994,8 +994,10 @@ def main():
                 continue
             if search.scope != SCOPE_LOCAL and not names_term(search.term, title):
                 # Its description is checked later, as it costs a request.
-                if niche_role_re.search(title) and (site, posting_id) not in niche_pending:
-                    niche_pending[(site, posting_id)] = (search.term, result)
+                # Every niche search that found it counts: its description may name any
+                # of their terms.
+                if niche_role_re.search(title):
+                    niche_pending.setdefault((site, posting_id), (set(), result))[0].add(search.term)
                 continue
             niche_pending.pop((site, posting_id), None)
             candidates[(site, posting_id)] = result
@@ -1078,13 +1080,16 @@ def main():
         details_of(site, posting_id, result)
     niche_limit = cfg.get("niche_detail_checks", DEFAULT_NICHE_DETAIL_CHECKS)
     checked = unchecked = 0
-    for (site, posting_id), (term, result) in niche_pending.items():
-        if (site, posting_id) not in details:
+    for (site, posting_id), (terms, result) in niche_pending.items():
+        # Only a description still to be fetched costs a request: Indeed's come with
+        # its search results, so they are always checked.
+        if (site, posting_id) not in details and site != "indeed":
             if checked >= niche_limit or site in detail_budget.throttled:
                 unchecked += 1
                 continue
             checked += 1
-        if names_term(term, details_of(site, posting_id, result)[1]):
+        description = details_of(site, posting_id, result)[1]
+        if any(names_term(term, description) for term in sorted(terms)):
             decided.append(((site, posting_id), result))
     if unchecked:
         warnings.append(
