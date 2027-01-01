@@ -68,13 +68,17 @@ time. These go straight to LinkedIn's guest search, because a worldwide search n
 Japan. Each entry gives the `term` a posting must name and the `keywords` to ask for.
 Plain "Elixir" works poorly there, as it mostly matches companies whose names start with
 "El", so the keywords are fuller phrases. They take `worldwide_results_per_search`
-results each (50), fewer than other searches, because a worldwide search's padding costs
+results each (25), fewer than other searches, because a worldwide search's padding costs
 a description request per posting and is most of the run's LinkedIn traffic.
 
 Boards pad these niche searches with unrelated postings, so a remote or worldwide result
 is kept only if it names the term as a whole word, in its title or else in its
 description. Only titles matching `niche_role_title` get a description check, since that
-costs a request per posting on LinkedIn and Seek. LinkedIn's remote filter is loose and a
+costs a request per posting on LinkedIn and Seek. Those checks come after every other
+candidate's details, at most `niche_detail_checks` (40) a run and none once LinkedIn is
+throttling details, so a 429 costs unconfirmed niche results rather than the local
+postings' descriptions; the digest says how many went unchecked. Detail requests are
+spaced `detail_pause_seconds` apart (4–7 s). LinkedIn's remote filter is loose and a
 role's location is often a city, so some kept roles may not be fully remote or open to
 Australia; the fit sweep is what marks those down.
 
