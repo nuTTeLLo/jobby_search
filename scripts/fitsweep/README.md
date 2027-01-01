@@ -2,8 +2,22 @@
 
 Scores the Discovered page's new postings against your fit profile (the Profile
 page), stores each score in the tracker, and sends a Telegram "top fits today"
-message. Runs on this Mac at 10:00, an hour after the cluster's 09:00 board
+message. Runs on this Mac at 10:00 Melbourne time, an hour after the cluster's 09:00 board
 scrape (which has taken up to ~47 min; an earlier slot raced it and found nothing), using the Claude Code CLI on your Claude subscription.
+It waits, for up to two hours, for the day's 09:15 Seek scrape to finish first. It finds
+Seek's records through Seek's LaunchAgent, so after pulling this schedule, rerun both
+installers: a Seek install from before it keeps no records, and the sweep then doesn't
+wait for it.
+
+The time holds wherever the Mac is: launchd wakes the job every 15 minutes
+(`jobsearch-fitsweep --scheduled`), and `scripts/lib/schedule.sh` runs the sweep once
+a day from 10:00 in Australia/Melbourne, catching up on waking if the Mac slept through
+it (up to 12 hours late). Its record is `fitsweep.started` in
+`~/.local/state/jobsearch` by default (`$XDG_STATE_HOME/jobsearch` if that is set, or
+`$SCHEDULE_STATE`; the installer writes the directory it used into the LaunchAgent).
+Deleting the record lets a later wake run the day's sweep again, but only within those
+12 hours, and still after the Seek scrape's wait. For a sweep now, run
+`jobsearch-fitsweep` by hand: it sweeps straight away and leaves the record alone.
 
 It runs here rather than in the cluster because one `claude -p` run peaks around
 300 MB, against the backend pod's 96Mi limit on a node already near its memory.

@@ -6,12 +6,30 @@
 # through the JOBSEARCH_OP_TOKEN service account, as the fit sweep gets it.
 #
 # Installed as ~/.local/bin/jobsearch-seekscrape by install.sh. Extra arguments go
-# to the scrape, e.g. `jobsearch-seekscrape --dry-run`.
+# to the scrape, e.g. `jobsearch-seekscrape --dry-run`. launchd runs it every 15
+# minutes with --scheduled, and it only scrapes once a day, from 09:15 Melbourne time
+# (see scripts/lib/schedule.sh); run by hand, without it, it scrapes straight away.
 set -uo pipefail
 
 app="$HOME/.local/share/jobsearch-seekscrape"
 # terminal-browser and rex live in /opt/homebrew/bin; fnox in the nix profile.
 export PATH="/opt/homebrew/bin:/etc/profiles/per-user/$USER/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+
+scheduled=""
+# --scheduled is for the LaunchAgent alone: launchd never starts a job while its last
+# run is still going, which is what keeps two wakes from both taking one slot.
+if [ "${1:-}" = "--scheduled" ]; then
+    shift
+    # shellcheck source=../lib/schedule.sh
+    . "$HOME/.local/share/jobsearch/schedule.sh" || exit 1
+    # Not due: exit quietly, so the logs hold only real runs.
+    schedule_due seekscrape 0915
+    case $? in 0) ;; 1) exit 0 ;; *) exit 1 ;; esac
+    # Marked before the work, so a failing run is not started again every 15 minutes;
+    # the retry below is its second go.
+    schedule_mark seekscrape started || exit 1
+    scheduled=1
+fi
 
 load_settings() {
     # Nothing here exits on a failure: a setting that can't be loaded is passed on blank,
@@ -104,5 +122,9 @@ if [ "$status" -ne 0 ]; then
     sleep "$RETRY_AFTER_SECONDS"
     SEEK_ATTEMPT=retry scrape "retry" "$@"
     status=$?
+fi
+# Done, pass or fail: the fit sweep waits for this before scoring the day's postings.
+if [ -n "$scheduled" ] && ! schedule_mark seekscrape "done"; then
+    echo "seekscrape: could not record the run as done; the fit sweep will wait for its two-hour limit" >&2
 fi
 exit "$status"

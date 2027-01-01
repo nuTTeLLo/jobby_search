@@ -93,7 +93,7 @@ boards is grouped on read by normalised company + title (`match_key`). See
 
 Seek is no longer in the CronJob: since mid-December 2026 Cloudflare 403s Seek's search
 to any scripted client, from any IP, while a real browser gets through. `daily-scrape/seek_browser.py`
-runs on the Mac at 09:15 (launchd `com.jobbysearch.seekscrape`) in the terminal-browser
+runs on the Mac at 09:15 Melbourne time (launchd `com.jobbysearch.seekscrape`) in the terminal-browser
 in the Rex session `jobby-search`, tab `job-browser` (started there when missing), reads Seek's search pages, takes each posting's
 details from Seek's GraphQL `jobDetails` inside the page, and posts them to the same
 ingest with the same `seek-` ids and filters. It never answers a Cloudflare challenge.
@@ -108,7 +108,12 @@ judged against the free-text fit profile on the frontend's **Profile** page
 on the user's Claude subscription, **on the user's Mac**, not in the cluster: one
 run peaks around 300 MB, against the backend pod's 96Mi limit on a node near its
 memory ceiling. `backend/cmd/fitsweep` runs from the launchd agent
-`com.jobbysearch.fitsweep` at 10:00, an hour after the board scrape. It takes
+`com.jobbysearch.fitsweep` at 10:00 Melbourne time, an hour after the board scrape and
+once the Seek scrape has finished. Both Mac jobs keep Melbourne time wherever the Mac
+is: launchd wakes them every 15 minutes and `scripts/lib/schedule.sh` decides when a
+day's run is due (launchd's own calendar follows the Mac's timezone, and a launchd
+started before a timezone change keeps the old one). A Mac asleep at the slot runs it
+on waking, up to 12 hours late. It takes
 `GET /api/discovered-jobs/unscored`, scores each role once, stores the scores with
 `PUT /api/discovered-jobs/:id/fit`, and sends a Telegram "top fits" message. See
 `scripts/fitsweep/README.md`.

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Installs the fit sweep on this Mac: builds backend/cmd/fitsweep to
 # ~/.local/bin/fitsweep, installs run.sh as ~/.local/bin/jobsearch-fitsweep, and
-# loads a LaunchAgent that runs it daily at 10:00, an hour after the
-# cluster's 09:00 board scrape. A Mac asleep at 10:00 runs it on waking.
+# loads a LaunchAgent that runs it daily at 10:00 Melbourne time, wherever the Mac
+# is, an hour after the cluster's 09:00 board scrape and after the Mac's 09:15 Seek
+# scrape. A Mac asleep at 10:00 runs it on waking, up to 12 hours late
+# (scripts/lib/schedule.sh).
 #
 # Re-run after pulling changes to rebuild. Needs ~/.config/jobsearch/fitsweep.env
 # (see the README next to this script); it is created from a template if missing.
@@ -84,11 +86,30 @@ then
     exit 1
 fi
 
+# Reloading the LaunchAgent stops a run in progress, and the first install of this
+# schedule would also record that run as done: wait for it to finish instead.
+if launchctl print "gui/$(id -u)/$label" 2>/dev/null | grep -q "state = running"; then
+    echo "The fit sweep is running now; run this again once it has finished." >&2
+    exit 1
+fi
+
 echo "Building fitsweep..."
 (cd "$repo/backend" && go build -o "$HOME/.local/bin/fitsweep.new" ./cmd/fitsweep)
 # Wrapper first, then swap the binary in whole: a new sweep needs the new
 # wrapper (it supplies CLAUDE_CODE_OAUTH_TOKEN), while an old sweep runs fine
 # under either, so a run that starts mid-install always gets a working pair.
+# The schedule helper both wrappers source; replaced whole, so a wrapper starting
+# mid-install reads the old or the new one, never half of either.
+mkdir -p "$HOME/.local/share/jobsearch"
+# A temporary file of this install's own, so the two installers never share one.
+helper_tmp="$(mktemp "$HOME/.local/share/jobsearch/schedule.sh.XXXXXX")"
+install -m 644 "$repo/scripts/lib/schedule.sh" "$helper_tmp"
+mv -f "$helper_tmp" "$HOME/.local/share/jobsearch/schedule.sh"
+# The records' directory as this install resolves it (absolute, or the install stops),
+# given to the job, so the wrapper reads the records seeded here whatever launchd's
+# environment is.
+schedule_state="$(. "$HOME/.local/share/jobsearch/schedule.sh" && schedule_state_dir)"
+(. "$HOME/.local/share/jobsearch/schedule.sh" && SCHEDULE_STATE="$schedule_state" schedule_seed fitsweep 1000)
 install -m 755 "$repo/scripts/fitsweep/run.sh" "$HOME/.local/bin/jobsearch-fitsweep"
 mv -f "$HOME/.local/bin/fitsweep.new" "$HOME/.local/bin/fitsweep"
 mkdir -p "$logs"
@@ -103,20 +124,22 @@ cat > "$plist" <<EOF
 	<key>ProgramArguments</key>
 	<array>
 		<string>$HOME/.local/bin/jobsearch-fitsweep</string>
+		<string>--scheduled</string>
 	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>SCHEDULE_STATE</key>
+		<string>$schedule_state</string>
+	</dict>
 	<key>RunAtLoad</key>
 	<false/>
 	<key>StandardErrorPath</key>
 	<string>$logs/fit_sweep.err.log</string>
 	<key>StandardOutPath</key>
 	<string>$logs/fit_sweep.out.log</string>
-	<key>StartCalendarInterval</key>
-	<dict>
-		<key>Hour</key>
-		<integer>10</integer>
-		<key>Minute</key>
-		<integer>0</integer>
-	</dict>
+	<!-- Every 15 minutes; the wrapper sweeps when 10:00 Melbourne time is due. -->
+	<key>StartInterval</key>
+	<integer>900</integer>
 	<key>WorkingDirectory</key>
 	<string>$HOME</string>
 </dict>
@@ -125,5 +148,5 @@ EOF
 
 launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$plist"
-echo "Installed. Runs daily at 10:00. Try it now with: jobsearch-fitsweep --dry-run"
+echo "Installed. Runs daily at 10:00 Melbourne time. Try it now with: jobsearch-fitsweep --dry-run"
 echo "Logs: $logs/fit_sweep.{out,err}.log"

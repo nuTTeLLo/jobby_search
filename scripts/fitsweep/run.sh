@@ -9,8 +9,35 @@
 # which keeps the job clear of the macOS network-volume prompt.
 #
 # Installed as ~/.local/bin/jobsearch-fitsweep by install.sh. Extra arguments go
-# to the sweep, e.g. `jobsearch-fitsweep --dry-run`.
+# to the sweep, e.g. `jobsearch-fitsweep --dry-run`. launchd runs it every 15 minutes
+# with --scheduled, and it only sweeps once a day, from 10:00 Melbourne time (see
+# scripts/lib/schedule.sh); run by hand, without it, it sweeps straight away.
 set -euo pipefail
+
+scheduled=""
+# --scheduled is for the LaunchAgent alone: launchd never starts a job while its last
+# run is still going, which is what keeps two wakes from both taking one slot.
+if [ "${1:-}" = "--scheduled" ]; then
+    shift
+    scheduled=1
+    # shellcheck source=../lib/schedule.sh
+    . "$HOME/.local/share/jobsearch/schedule.sh"
+    # Not due: exit quietly, so the logs hold only real runs.
+    due=0
+    schedule_due fitsweep 1000 || due=$?
+    case $due in 0) ;; 1) exit 0 ;; *) exit 1 ;; esac
+    # The day's Seek scrape (09:15) adds postings to score: while it is still to finish,
+    # wait for it, for up to two hours, then score what is there. Its records are where
+    # its own LaunchAgent says; one without SCHEDULE_STATE is from before this schedule
+    # and keeps no records, so there is nothing to wait on (rerun its installer).
+    seek_state="$(plutil -extract EnvironmentVariables.SCHEDULE_STATE raw -o - \
+        "$HOME/Library/LaunchAgents/com.jobbysearch.seekscrape.plist" 2>/dev/null || true)"
+    if [ -n "$seek_state" ] && [ "$SCHEDULE_AGE" -lt 7200 ]; then
+        pending=0
+        SCHEDULE_STATE="$seek_state" schedule_pending seekscrape 0915 || pending=$?
+        case $pending in 0) exit 0 ;; 1) ;; *) exit 1 ;; esac
+    fi
+fi
 
 export PATH="/etc/profiles/per-user/$USER/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 
@@ -45,5 +72,23 @@ export JWT_SECRET
 CLAUDE_CODE_OAUTH_TOKEN="$(fnox get CLAUDE_CODE_OAUTH_TOKEN || true)"
 export CLAUDE_CODE_OAUTH_TOKEN
 
+if [ -n "$scheduled" ] && [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+    # No token yet: leave the slot open, so a later wake sweeps once fnox has it again.
+    # The sweep's Telegram refusal goes out once a slot, not at every wake.
+    if [ "$(cat "$SCHEDULE_STATE/fitsweep.notified" 2>/dev/null)" = "$SCHEDULE_DAY" ]; then
+        echo "fitsweep: still no CLAUDE_CODE_OAUTH_TOKEN; trying again at the next wake" >&2
+        exit 1
+    fi
+    # Only once the sweep can run to report it: otherwise the record would stand for a
+    # refusal that never went out.
+    [ -x "$HOME/.local/bin/fitsweep" ] ||
+        { echo "fitsweep: $HOME/.local/bin/fitsweep is missing or not executable" >&2; exit 1; }
+    schedule_mark fitsweep notified
+    scheduled=""  # this run only reports the missing token
+fi
+
 echo "=== fit sweep $(date '+%Y-%m-%d %H:%M %Z')"
+# Recorded only now, once setup has worked: a setup failure leaves the slot open for
+# the next wake. The sweep itself runs once, pass or fail.
+[ -z "$scheduled" ] || schedule_mark fitsweep started
 exec "$HOME/.local/bin/fitsweep" "$@"
