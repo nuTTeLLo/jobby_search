@@ -86,6 +86,12 @@ DEFAULT_DETAIL_WAIT_BUDGET = 3600
 # A search a board throttled is retried once at the end of the run, after this pause.
 # Overridable with throttle_retry_pause_seconds.
 DEFAULT_THROTTLE_RETRY_PAUSE = 120
+# At most this many niche results a run get a description request to see whether they
+# name the term (niche_detail_checks overrides it). Worldwide padding is most of the
+# run's LinkedIn traffic, and past a few dozen requests LinkedIn answers 429.
+DEFAULT_NICHE_DETAIL_CHECKS = 40
+# Seconds between one posting's detail request and the next (detail_pause_seconds).
+DEFAULT_DETAIL_PAUSE = (4.0, 7.0)
 
 # The loggers JobSpy reports a board's errors on. JobSpy gives up on a throttled
 # search by logging the 429 and returning what it has, so this is the only sign.
@@ -616,14 +622,14 @@ def board_id(site, jobspy_id):
     return jobspy_id[len(prefix):] if jobspy_id.startswith(prefix) else jobspy_id
 
 
-def fetch_details(site, posting_id, result, warnings, cache, budget=None):
+def fetch_details(site, posting_id, result, warnings, cache, budget=None, pause=DEFAULT_DETAIL_PAUSE):
     """posting_details, at most once per posting: the niche filter may already have
     needed it, and the same posting can come back from several searches."""
     key = (site, posting_id)
     if key not in cache:
         cache[key] = posting_details(site, posting_id, result, warnings, budget)
         if site != "indeed":  # Indeed's are already in hand, so nothing was requested
-            time.sleep(random.uniform(1.5, 3.0))
+            time.sleep(random.uniform(*pause))
     return cache[key]
 
 
@@ -959,9 +965,18 @@ def main():
     niche_role_re = re.compile(cfg.get("niche_role_title", cfg["title_include"]), re.I)
     exclude_re = re.compile(cfg["title_exclude"], re.I) if cfg.get("title_exclude") else None
 
+    detail_pause = tuple(cfg.get("detail_pause_seconds", DEFAULT_DETAIL_PAUSE))
+
+    def details_of(site, posting_id, result):
+        return fetch_details(site, posting_id, result, warnings, details, detail_budget, detail_pause)
+
     # 1. search every term on every board
     counts = {}
     candidates = {}
+    # Niche results whose title looks like the right kind of job but doesn't name the
+    # term: whether their description does is asked after the other candidates' details
+    # (step 2), so a LinkedIn throttle costs these, not the local postings.
+    niche_pending = {}
     details = {}
 
     def collect(site, search, results):
@@ -977,14 +992,12 @@ def main():
                 continue
             if not within_window(str(result.get("date_posted") or ""), cfg["hours_old"]):
                 continue
-            # Last, because it can cost a request.
-            if search.scope != SCOPE_LOCAL and not matches_niche(
-                search.term,
-                title,
-                niche_role_re,
-                lambda: fetch_details(site, posting_id, result, warnings, details, detail_budget)[1],
-            ):
+            if search.scope != SCOPE_LOCAL and not names_term(search.term, title):
+                # Its description is checked later, as it costs a request.
+                if niche_role_re.search(title) and (site, posting_id) not in niche_pending:
+                    niche_pending[(site, posting_id)] = (search.term, result)
                 continue
+            niche_pending.pop((site, posting_id), None)
             candidates[(site, posting_id)] = result
 
     def record(site, search, results):
@@ -1057,10 +1070,31 @@ def main():
             notify_failure(cfg, run_time, message)
         return 1
 
-    # 2. classify how each survivor is applied to, and collect its description
+    # 2. classify how each survivor is applied to, and collect its description. The
+    # candidates already kept go first; then the niche results whose description decides,
+    # at most niche_detail_checks of them, and none once the board is throttling details.
+    decided = list(candidates.items())
+    for (site, posting_id), result in decided:
+        details_of(site, posting_id, result)
+    niche_limit = cfg.get("niche_detail_checks", DEFAULT_NICHE_DETAIL_CHECKS)
+    checked = unchecked = 0
+    for (site, posting_id), (term, result) in niche_pending.items():
+        if (site, posting_id) not in details:
+            if checked >= niche_limit or site in detail_budget.throttled:
+                unchecked += 1
+                continue
+            checked += 1
+        if names_term(term, details_of(site, posting_id, result)[1]):
+            decided.append(((site, posting_id), result))
+    if unchecked:
+        warnings.append(
+            "%d niche result(s) not checked for their term (over the %d-check limit, or "
+            "the board was throttling details)." % (unchecked, niche_limit)
+        )
+
     jobs = []
-    for (site, posting_id), result in candidates.items():
-        apply_type, description = fetch_details(site, posting_id, result, warnings, details, detail_budget)
+    for (site, posting_id), result in decided:
+        apply_type, description = details_of(site, posting_id, result)
         jobs.append({
             "external_id": SITES[site]["external_prefix"] + posting_id,
             "job_title": result.get("title") or "",

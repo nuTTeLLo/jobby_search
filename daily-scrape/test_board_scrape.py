@@ -681,6 +681,79 @@ class DetailWaitBudget(unittest.TestCase):
 
 
 
+class NicheChecksComeLast(unittest.TestCase):
+    """main() fetches the kept candidates' details before any niche result's description
+    check, caps those checks, and stops them once the board throttles details."""
+
+    CONFIG = {
+        "sites": ["linkedin"],
+        "search_terms": ["Software Engineer"],
+        "worldwide_searches": [{"term": "Elixir", "keywords": ["Elixir developer"]}],
+        "location": "Melbourne",
+        "hours_old": 24,
+        "title_include": "engineer",
+        "niche_role_title": "(engineer|developer)",
+    }
+
+    def run_main(self, local, niche, describe, throttle_after=None, **cfg):
+        """A dry run; describe(posting_id) gives each posting's description. With
+        throttle_after, the board throttles details after that many requests."""
+        asked = []
+
+        def search_board(cfg, site, search, warnings):
+            return (local if search.scope == scrape.SCOPE_LOCAL else niche), None
+
+        def posting_details(site, posting_id, result, warnings, budget=None):
+            asked.append(posting_id)
+            if throttle_after is not None and len(asked) > throttle_after:
+                budget.throttled.add(site)
+                return scrape.APPLY_UNKNOWN, None
+            return scrape.APPLY_EXTERNAL, describe(posting_id)
+
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+            json.dump(dict(self.CONFIG, **cfg), fh)
+        self.addCleanup(os.unlink, fh.name)
+        stdout = io.StringIO()
+        with mock.patch.object(scrape, "search_board", search_board), \
+                mock.patch.object(scrape, "posting_details", posting_details), \
+                mock.patch.object(scrape.time, "sleep"), \
+                mock.patch.object(scrape, "within_window", return_value=True), \
+                mock.patch.object(sys, "argv", ["board_scrape", "--config", fh.name, "--dry-run"]), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+            code = scrape.main()
+        self.assertEqual(code, 0)
+        return asked, stdout.getvalue()
+
+    LOCAL = [{"id": "li-L1", "title": "Software Engineer"}, {"id": "li-L2", "title": "Data Engineer"}]
+
+    def test_local_details_come_before_niche_checks(self):
+        niche = [{"id": "li-N1", "title": "Backend Developer"}, {"id": "li-N2", "title": "Elixir Developer"}]
+        asked, out = self.run_main(self.LOCAL, niche, lambda pid: "Uses Elixir" if pid == "N1" else "Python")
+        # N2 names the term in its title, so it is a candidate like the local ones.
+        self.assertEqual(asked, ["L1", "L2", "N2", "N1"])
+        self.assertIn("Backend Developer", out)
+
+    def test_niche_checks_stop_at_the_limit(self):
+        niche = [{"id": "li-N%d" % i, "title": "Backend Developer"} for i in range(5)]
+        asked, out = self.run_main(self.LOCAL, niche, lambda pid: "Elixir", niche_detail_checks=2)
+        self.assertEqual(asked, ["L1", "L2", "N0", "N1"])
+        self.assertIn("3 niche result(s) not checked for their term", out)
+
+    def test_a_throttle_costs_niche_checks_not_local_details(self):
+        niche = [{"id": "li-N%d" % i, "title": "Backend Developer"} for i in range(4)]
+        asked, out = self.run_main(self.LOCAL, niche, lambda pid: "Elixir", throttle_after=3)
+        # The local two and one niche check are asked; the throttle stops the rest.
+        self.assertEqual(asked, ["L1", "L2", "N0", "N1"])
+        self.assertIn("2 niche result(s) not checked for their term", out)
+        self.assertIn("Software Engineer", out)
+
+    def test_a_niche_title_found_again_locally_is_a_candidate(self):
+        niche = [{"id": "li-L1", "title": "Software Engineer"}]
+        asked, out = self.run_main(self.LOCAL, niche, lambda pid: "Python")
+        self.assertEqual(asked, ["L1", "L2"])
+        self.assertNotIn("not checked", out)
+
+
 class ThrottledSearchRetry(unittest.TestCase):
     """main() retries a throttled search once, at the end of the run."""
 
