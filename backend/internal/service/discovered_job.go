@@ -72,8 +72,9 @@ type fitAssessment struct {
 	flags     domain.StringList
 	model     string
 	scoredAt  time.Time
-	// withoutDescription: the posting was scored with no description.
-	withoutDescription bool
+	// withoutDescription: whether the posting was scored with no description; nil when
+	// the writer did not say.
+	withoutDescription *bool
 }
 
 // newFitAssessment validates a scraper's fit, returning nil when there is nothing
@@ -106,8 +107,7 @@ func (f *fitAssessment) applyTo(job *domain.DiscoveredJob) {
 	job.FitFlags = f.flags
 	job.FitModel = f.model
 	job.FitScoredAt = &scoredAt
-	withoutDescription := f.withoutDescription
-	job.FitWithoutDescription = &withoutDescription
+	job.FitWithoutDescription = f.withoutDescription
 }
 
 func (f *fitAssessment) addColumns(fields map[string]interface{}) {
@@ -118,7 +118,11 @@ func (f *fitAssessment) addColumns(fields map[string]interface{}) {
 	fields["fit_flags"] = f.flags
 	fields["fit_model"] = f.model
 	fields["fit_scored_at"] = f.scoredAt
-	fields["fit_without_description"] = f.withoutDescription
+	if f.withoutDescription != nil {
+		fields["fit_without_description"] = *f.withoutDescription
+	} else {
+		fields["fit_without_description"] = nil
+	}
 }
 
 func cleanList(items []string) domain.StringList {
@@ -208,7 +212,7 @@ func (s *DiscoveredJobService) SetFit(userID, id string, in *domain.Fit) error {
 	}
 	fields := map[string]interface{}{}
 	fit.addColumns(fields)
-	if in.WithoutDescription {
+	if in.WithoutDescription != nil && *in.WithoutDescription {
 		return s.repo.SetFitWithoutDescription(id, userID, fields)
 	}
 	return s.repo.UpdateFieldsForUser(id, userID, fields)
@@ -276,8 +280,10 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 		appliedBefore := applied[normalizeCompany(in.CompanyName)]
 
 		fit := newFitAssessment(in.Fit, now)
-		if fit != nil && in.Description == "" {
-			fit.withoutDescription = true
+		if fit != nil {
+			// An ingest's fit was made from the posting it comes with.
+			blind := in.Description == ""
+			fit.withoutDescription = &blind
 		}
 
 		complete := in.Description != ""

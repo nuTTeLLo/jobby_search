@@ -230,7 +230,8 @@ func run(ctx context.Context, cfg *config, dryRun bool) error {
 			// A fit scored with no description is stored only where the posting still
 			// has none: one whose description arrived meanwhile is left for the next
 			// run, to be scored from its text.
-			result.WithoutDescription = strings.TrimSpace(role.job.Description) == ""
+			blind := strings.TrimSpace(role.job.Description) == ""
+			result.WithoutDescription = &blind // always sent, so the tracker knows
 			stored := 0
 			for _, id := range role.ids {
 				putErr := tracker.do(ctx, http.MethodPut, "/api/discovered-jobs/"+url.PathEscape(id)+"/fit", result, nil)

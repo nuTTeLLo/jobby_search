@@ -119,8 +119,9 @@ on waking, up to 12 hours late. It takes
 scored without a description (the scorer then judges the title, company and location, and
 is asked, not forced, to score no higher than 3, so one can still reach the top fits) has
 its fit cleared when a later scrape brings the description without a fit of its own (one
-that carries a fit stores it), so a later sweep can score it from the text; the next sweep
-does, unless FIT_MAX_PER_RUN stops it first. See `scripts/fitsweep/README.md`.
+that carries a fit stores it), which makes it eligible for a later sweep to score from the
+text, unless it has been dismissed; a sweep can still stop before it (FIT_MAX_PER_RUN, or
+three failures in a row). See `scripts/fitsweep/README.md`.
 
 The scorer lives in `backend/internal/fit/`, so it can move into the cluster once the
 hardware allows. `POST /api/fit-check` (score one posting by `url` and/or fields)

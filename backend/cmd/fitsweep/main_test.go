@@ -99,8 +99,9 @@ func TestAConflictOnAFitWriteIsItsOwnError(t *testing.T) {
 	}))
 	defer server.Close()
 	client := &trackerClient{baseURL: server.URL, token: "t", http: server.Client()}
+	blind := true
 	err := client.do(context.Background(), http.MethodPut, "/api/discovered-jobs/x/fit",
-		&domain.Fit{Score: 2, WithoutDescription: true}, nil)
+		&domain.Fit{Score: 2, WithoutDescription: &blind}, nil)
 	var status *httpStatusError
 	if !errors.As(err, &status) || status.code != http.StatusConflict {
 		t.Fatalf("got %v, want an HTTP 409 httpStatusError", err)
