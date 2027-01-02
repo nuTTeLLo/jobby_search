@@ -71,7 +71,7 @@ func (r *DiscoveredJobRepository) UpdateFieldsForUser(id, userID string, fields 
 // fit from its text. ErrConflict then, ErrNotFound if there is no such posting.
 func (r *DiscoveredJobRepository) SetFitWithoutDescription(id, userID string, fields map[string]interface{}) error {
 	result := r.db.Model(&domain.DiscoveredJob{}).
-		Where("id = ? AND user_id = ? AND description = ''", id, userID).Updates(fields)
+		Where("id = ? AND user_id = ? AND description ~ '^[[:space:]]*$'", id, userID).Updates(fields)
 	if result.Error != nil {
 		return fmt.Errorf("store fit without description for %s: %w", id, result.Error)
 	}
@@ -174,8 +174,10 @@ func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var row refreshTarget
 		description, _ := fields["description"].(string)
-		found := tx.Raw(`SELECT company_name, location, posted_date, description <> '' AS has_details,
-				fit_score IS NULL AS unscored, COALESCE(fit_without_description, description = '') AS blind_fit,
+		// A description of whitespace alone counts as none, as it does to the scorer
+		// (older rows may hold one: ingest trims them now).
+		found := tx.Raw(`SELECT company_name, location, posted_date, description !~ '^[[:space:]]*$' AS has_details,
+				fit_score IS NULL AS unscored, COALESCE(fit_without_description, description ~ '^[[:space:]]*$') AS blind_fit,
 				(? <> '' AND description = ?) AS same_details,
 				(refreshed_at IS NULL OR refreshed_at <= ?) AS current
 			FROM discovered_jobs WHERE id = ? FOR UPDATE`, description, description, receivedAt, id).Scan(&row)

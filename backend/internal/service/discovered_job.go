@@ -263,6 +263,9 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 		if in.ExternalID == "" || in.JobTitle == "" {
 			return nil, appErrors.ErrInvalidInput
 		}
+		// Whitespace is no description: the scorer reads it as none, so everything
+		// that decides on one (a complete refresh, a fit's provenance) must too.
+		in.Description = strings.TrimSpace(in.Description)
 
 		applyType := in.ApplyType
 		switch applyType {

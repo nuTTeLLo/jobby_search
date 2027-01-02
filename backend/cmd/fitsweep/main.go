@@ -206,9 +206,12 @@ func run(ctx context.Context, cfg *config, dryRun bool) error {
 	var scored []scoredRole
 	var warnings []string
 	failuresInARow := 0
+	// Roles the scorer answered for, stored or not: the limit is on scoring calls, as
+	// they are what spends the subscription, so a skipped write still counts.
+	scoredCalls := 0
 
 	for _, role := range roles {
-		if len(scored) >= cfg.maxPerRun {
+		if scoredCalls >= cfg.maxPerRun {
 			warnings = append(warnings, fmt.Sprintf("stopped at FIT_MAX_PER_RUN=%d; the rest wait for the next run", cfg.maxPerRun))
 			break
 		}
@@ -220,11 +223,14 @@ func run(ctx context.Context, cfg *config, dryRun bool) error {
 			Location:    role.job.Location,
 			Description: role.job.Description,
 		})
+		if err == nil {
+			scoredCalls++
+		}
 		if err == nil && !dryRun {
 			// A fit scored with no description is stored only where the posting still
 			// has none: one whose description arrived meanwhile is left for the next
 			// run, to be scored from its text.
-			result.WithoutDescription = role.job.Description == ""
+			result.WithoutDescription = strings.TrimSpace(role.job.Description) == ""
 			stored := 0
 			for _, id := range role.ids {
 				putErr := tracker.do(ctx, http.MethodPut, "/api/discovered-jobs/"+url.PathEscape(id)+"/fit", result, nil)

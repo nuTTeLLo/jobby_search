@@ -116,7 +116,8 @@ started before a timezone change keeps the old one). A Mac asleep at the slot ru
 on waking, up to 12 hours late. It takes
 `GET /api/discovered-jobs/unscored`, scores each role once, stores the scores with
 `PUT /api/discovered-jobs/:id/fit`, and sends a Telegram "top fits" message. A posting
-scored without a description (the scorer then judges the title alone, at most 3) has
+scored without a description (the scorer then judges the title, company and location, and
+is asked, not forced, to score no higher than 3, so one can still reach the top fits) has
 its fit cleared when a later scrape brings the description, so the next sweep scores it
 from the text. See `scripts/fitsweep/README.md`.
 

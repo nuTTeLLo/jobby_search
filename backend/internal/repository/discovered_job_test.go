@@ -369,3 +369,30 @@ func TestAFitScoredWithoutADescriptionIsStoredOnlyWhileThereIsNone(t *testing.T)
 		t.Fatalf("another user's posting: got %v, want ErrNotFound", err)
 	}
 }
+
+func TestAWhitespaceDescriptionCountsAsNone(t *testing.T) {
+	db := testDB(t)
+	repo := NewDiscoveredJobRepository(db)
+	two := 2
+	scored := time.Now().UTC()
+	job := &domain.DiscoveredJob{UserID: "u", ExternalID: "seek-whitespace-test", JobTitle: "Engineer",
+		Description: " \n\t", DiscoveredAt: time.Now()}
+	if err := db.Create(job).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&domain.DiscoveredJob{}, "id = ?", job.ID) })
+	// A fit scored without a description is stored beside whitespace.
+	if err := repo.SetFitWithoutDescription(job.ID, "u", map[string]interface{}{
+		"fit_score": two, "fit_scored_at": scored}); err != nil {
+		t.Fatalf("beside whitespace: %v", err)
+	}
+	// And cleared, as blind, when real text arrives.
+	if _, err := repo.RefreshIfNewer(job.ID, time.Now(), map[string]interface{}{"description": "full text"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	var stored domain.DiscoveredJob
+	db.First(&stored, "id = ?", job.ID)
+	if stored.FitScore != nil || stored.Description != "full text" {
+		t.Errorf("fit %v, description %q", stored.FitScore, stored.Description)
+	}
+}
