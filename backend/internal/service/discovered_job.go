@@ -200,6 +200,9 @@ func (s *DiscoveredJobService) SetFit(userID, id string, in *domain.Fit) error {
 	}
 	fields := map[string]interface{}{}
 	fit.addColumns(fields)
+	if in.WithoutDescription {
+		return s.repo.SetFitWithoutDescription(id, userID, fields)
+	}
 	return s.repo.UpdateFieldsForUser(id, userID, fields)
 }
 

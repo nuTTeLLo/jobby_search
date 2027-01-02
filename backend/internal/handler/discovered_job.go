@@ -141,6 +141,9 @@ func (h *DiscoveredJobHandler) SetFit(w http.ResponseWriter, r *http.Request) {
 		case appErrors.ErrNotFound:
 			w.WriteHeader(http.StatusNotFound)
 			json.NewEncoder(w).Encode(response.Error("Discovered job not found"))
+		case appErrors.ErrConflict:
+			w.WriteHeader(http.StatusConflict)
+			json.NewEncoder(w).Encode(response.Error("The posting now has a description; score it from that"))
 		default:
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(response.Error(err.Error()))

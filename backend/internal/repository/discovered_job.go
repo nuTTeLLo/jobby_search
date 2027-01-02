@@ -66,6 +66,28 @@ func (r *DiscoveredJobRepository) UpdateFieldsForUser(id, userID string, fields 
 	return nil
 }
 
+// SetFitWithoutDescription stores a fit scored with no description, but only while the
+// posting still has none: a refresh that brought one meanwhile has already made it due a
+// fit from its text. ErrConflict then, ErrNotFound if there is no such posting.
+func (r *DiscoveredJobRepository) SetFitWithoutDescription(id, userID string, fields map[string]interface{}) error {
+	result := r.db.Model(&domain.DiscoveredJob{}).
+		Where("id = ? AND user_id = ? AND description = ''", id, userID).Updates(fields)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected > 0 {
+		return nil
+	}
+	var count int64
+	if err := r.db.Model(&domain.DiscoveredJob{}).Where("id = ? AND user_id = ?", id, userID).Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		return appErrors.ErrNotFound
+	}
+	return appErrors.ErrConflict
+}
+
 // FindByExternalIDs loads existing rows for this user keyed by external id, so an
 // ingest can tell a create from an update without a query per posting.
 func (r *DiscoveredJobRepository) FindByExternalIDs(userID string, externalIDs []string) (map[string]domain.DiscoveredJob, error) {

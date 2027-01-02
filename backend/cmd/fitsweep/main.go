@@ -221,11 +221,27 @@ func run(ctx context.Context, cfg *config, dryRun bool) error {
 			Description: role.job.Description,
 		})
 		if err == nil && !dryRun {
+			// A fit scored with no description is stored only where the posting still
+			// has none: one whose description arrived meanwhile is left for the next
+			// run, to be scored from its text.
+			result.WithoutDescription = role.job.Description == ""
+			stored := 0
 			for _, id := range role.ids {
-				if putErr := tracker.do(ctx, http.MethodPut, "/api/discovered-jobs/"+url.PathEscape(id)+"/fit", result, nil); putErr != nil {
+				putErr := tracker.do(ctx, http.MethodPut, "/api/discovered-jobs/"+url.PathEscape(id)+"/fit", result, nil)
+				var status *httpStatusError
+				if errors.As(putErr, &status) && status.code == http.StatusConflict {
+					log.Printf("skipped %s - %s (%s): its description arrived while it was scored; the next run scores it",
+						role.job.CompanyName, role.job.JobTitle, id)
+					continue
+				}
+				if putErr != nil {
 					err = fmt.Errorf("store fit: %w", putErr)
 					break
 				}
+				stored++
+			}
+			if err == nil && stored == 0 {
+				continue // every copy was skipped: nothing to report for it today
 			}
 		}
 		if err != nil {
@@ -424,6 +440,14 @@ func newTrackerClient(cfg *config) (*trackerClient, error) {
 	return &trackerClient{baseURL: cfg.trackerURL, token: token, http: client}, nil
 }
 
+// httpStatusError is a tracker reply other than 200 OK, with its message.
+type httpStatusError struct {
+	code    int
+	message string
+}
+
+func (e *httpStatusError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.code, e.message) }
+
 // do sends body (if any) as JSON and decodes the response's data into out (if
 // any). Errors carry the tracker's own message.
 func (c *trackerClient) do(ctx context.Context, method, path string, body, out interface{}) error {
@@ -459,7 +483,7 @@ func (c *trackerClient) do(ctx context.Context, method, path string, body, out i
 		return fmt.Errorf("HTTP %d, unreadable response", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK || !envelope.Success {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, envelope.Error)
+		return &httpStatusError{code: resp.StatusCode, message: envelope.Error}
 	}
 	if out != nil {
 		return json.Unmarshal(envelope.Data, out)
