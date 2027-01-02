@@ -192,6 +192,7 @@ func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time
 				return nil
 			}
 		}
+		clearBlindFit(update, row)
 		result := tx.Model(&domain.DiscoveredJob{}).Where("id = ?", id).Updates(update)
 		wrote = result.RowsAffected > 0
 		return result.Error
@@ -200,6 +201,29 @@ func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time
 		return false, fmt.Errorf("refresh discovered job %s: %w", id, err)
 	}
 	return wrote, nil
+}
+
+// clearBlindFit clears a fit scored while the posting had no description (the scorer
+// then judges the title alone, and scores no higher than 3) once this refresh brings the
+// posting's first description and no fit of its own: the next fit sweep, which takes
+// unscored postings, then scores it from its text.
+func clearBlindFit(update map[string]interface{}, row refreshTarget) {
+	if row.HasDetails || row.Unscored {
+		return
+	}
+	if description, _ := update["description"].(string); description == "" {
+		return
+	}
+	if _, ok := update["fit_score"]; ok {
+		return
+	}
+	update["fit_score"] = nil
+	update["fit_summary"] = ""
+	update["fit_strengths"] = domain.StringList{}
+	update["fit_gaps"] = domain.StringList{}
+	update["fit_flags"] = domain.StringList{}
+	update["fit_model"] = ""
+	update["fit_scored_at"] = nil
 }
 
 func (r *DiscoveredJobRepository) Dismiss(id, userID string) (*domain.DiscoveredJob, error) {
