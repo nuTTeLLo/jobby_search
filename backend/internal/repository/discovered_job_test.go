@@ -256,3 +256,143 @@ func TestRefreshingAPostingNoLongerStoredIsNotFound(t *testing.T) {
 		t.Fatalf("wrote=%v err=%v, want ErrNotFound", wrote, err)
 	}
 }
+
+func TestAFitScoredWithoutADescriptionIsClearedWhenOneArrives(t *testing.T) {
+	db := testDB(t)
+	repo := NewDiscoveredJobRepository(db)
+	scored := time.Now().UTC()
+	two, four := 2, 4
+	newJob := func(externalID, description string) *domain.DiscoveredJob {
+		job := &domain.DiscoveredJob{UserID: "u", ExternalID: externalID, JobTitle: "Engineer",
+			Description: description, FitScore: &two, FitSummary: "from the title alone",
+			FitScoredAt: &scored, DiscoveredAt: time.Now()}
+		if err := db.Create(job).Error; err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Unscoped().Delete(&domain.DiscoveredJob{}, "id = ?", job.ID) })
+		return job
+	}
+	stored := func(job *domain.DiscoveredJob) domain.DiscoveredJob {
+		var row domain.DiscoveredJob
+		db.First(&row, "id = ?", job.ID)
+		return row
+	}
+
+	// Scored blind, then the description arrives: the fit is cleared for the sweep.
+	blind := newJob("seek-blind-test", "")
+	if _, err := repo.RefreshIfNewer(blind.ID, time.Now(), map[string]interface{}{"description": "full text"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if row := stored(blind); row.FitScore != nil || row.FitSummary != "" || row.FitScoredAt != nil {
+		t.Errorf("blind fit kept: %v %q %v", row.FitScore, row.FitSummary, row.FitScoredAt)
+	}
+
+	// A fit made from a description stays when the description is refreshed.
+	read := newJob("seek-read-test", "old text")
+	if _, err := repo.RefreshIfNewer(read.ID, time.Now(), map[string]interface{}{"description": "new text"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if row := stored(read); row.FitScore == nil || *row.FitScore != 2 {
+		t.Errorf("a fit made from a description was cleared: %v", row.FitScore)
+	}
+
+	// A refresh that brings the description and its own fit stores that fit.
+	rescored := newJob("seek-rescored-test", "")
+	if _, err := repo.RefreshIfNewer(rescored.ID, time.Now(), map[string]interface{}{
+		"description": "full text", "fit_score": four, "fit_summary": "read", "fit_scored_at": scored}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if row := stored(rescored); row.FitScore == nil || *row.FitScore != 4 {
+		t.Errorf("the refresh's own fit was not stored: %v", row.FitScore)
+	}
+
+	// A copy with no description of its own, carrying a fit scored from another copy's
+	// text, keeps that fit when its own description arrives.
+	fromSibling := newJob("seek-sibling-test", "")
+	no := false
+	db.Model(&domain.DiscoveredJob{}).Where("id = ?", fromSibling.ID).Update("fit_without_description", &no)
+	if _, err := repo.RefreshIfNewer(fromSibling.ID, time.Now(), map[string]interface{}{"description": "full text"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if row := stored(fromSibling); row.FitScore == nil {
+		t.Error("a fit scored from another copy's text was cleared")
+	}
+
+	// One recorded as blind is cleared, as a fit from before the record is above.
+	recorded := newJob("seek-recorded-blind-test", "")
+	yes := true
+	db.Model(&domain.DiscoveredJob{}).Where("id = ?", recorded.ID).Update("fit_without_description", &yes)
+	if _, err := repo.RefreshIfNewer(recorded.ID, time.Now(), map[string]interface{}{"description": "full text"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if row := stored(recorded); row.FitScore != nil || row.FitWithoutDescription != nil {
+		t.Errorf("recorded blind fit kept: %v %v", row.FitScore, row.FitWithoutDescription)
+	}
+
+	// A card-only refresh, still without a description, leaves the blind fit alone.
+	card := newJob("seek-card-test", "")
+	if _, err := repo.RefreshIfNewer(card.ID, time.Now(), map[string]interface{}{"job_title": "Engineer"}, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if row := stored(card); row.FitScore == nil {
+		t.Error("a card-only refresh cleared the fit")
+	}
+}
+
+func TestAFitScoredWithoutADescriptionIsStoredOnlyWhileThereIsNone(t *testing.T) {
+	db := testDB(t)
+	repo := NewDiscoveredJobRepository(db)
+	job := &domain.DiscoveredJob{UserID: "u", ExternalID: "seek-fit-blind-test", JobTitle: "Engineer", DiscoveredAt: time.Now()}
+	if err := db.Create(job).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&domain.DiscoveredJob{}, "id = ?", job.ID) })
+	if err := repo.SetFitWithoutDescription(job.ID, "u", map[string]interface{}{"fit_score": 2, "fit_without_description": true}); err != nil {
+		t.Fatalf("still without a description: %v", err)
+	}
+	// The description arrives (clearing the fit), then a late blind write is refused.
+	db.Model(&domain.DiscoveredJob{}).Where("id = ?", job.ID).Updates(map[string]interface{}{
+		"description": "full text", "fit_score": nil})
+	if err := repo.SetFitWithoutDescription(job.ID, "u", map[string]interface{}{"fit_score": 3}); !errors.Is(err, appErrors.ErrConflict) {
+		t.Fatalf("got %v, want ErrConflict", err)
+	}
+	var stored domain.DiscoveredJob
+	db.First(&stored, "id = ?", job.ID)
+	if stored.FitScore != nil {
+		t.Errorf("a blind fit landed beside a description: %v", *stored.FitScore)
+	}
+	if err := repo.SetFitWithoutDescription("00000000-0000-0000-0000-000000000000", "u",
+		map[string]interface{}{"fit_score": 2}); !errors.Is(err, appErrors.ErrNotFound) {
+		t.Fatalf("missing posting: got %v, want ErrNotFound", err)
+	}
+	if err := repo.SetFitWithoutDescription(job.ID, "someone-else", map[string]interface{}{"fit_score": 2}); !errors.Is(err, appErrors.ErrNotFound) {
+		t.Fatalf("another user's posting: got %v, want ErrNotFound", err)
+	}
+}
+
+func TestAWhitespaceDescriptionCountsAsNone(t *testing.T) {
+	db := testDB(t)
+	repo := NewDiscoveredJobRepository(db)
+	two := 2
+	scored := time.Now().UTC()
+	job := &domain.DiscoveredJob{UserID: "u", ExternalID: "seek-whitespace-test", JobTitle: "Engineer",
+		Description: " \n\t\u00a0", DiscoveredAt: time.Now()}
+	if err := db.Create(job).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Unscoped().Delete(&domain.DiscoveredJob{}, "id = ?", job.ID) })
+	// A fit scored without a description is stored beside whitespace.
+	if err := repo.SetFitWithoutDescription(job.ID, "u", map[string]interface{}{
+		"fit_score": two, "fit_scored_at": scored}); err != nil {
+		t.Fatalf("beside whitespace: %v", err)
+	}
+	// And cleared, as blind, when real text arrives.
+	if _, err := repo.RefreshIfNewer(job.ID, time.Now(), map[string]interface{}{"description": "full text"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	var stored domain.DiscoveredJob
+	db.First(&stored, "id = ?", job.ID)
+	if stored.FitScore != nil || stored.Description != "full text" {
+		t.Errorf("fit %v, description %q", stored.FitScore, stored.Description)
+	}
+}

@@ -64,6 +64,11 @@ type DiscoveredJob struct {
 	FitFlags     StringList `json:"fit_flags" gorm:"type:text"`
 	FitModel     string     `json:"fit_model" gorm:"type:varchar(100)"`
 	FitScoredAt  *time.Time `json:"fit_scored_at"`
+	// FitWithoutDescription records whether the fit was scored with no description (from
+	// the title alone), so it can be scored again once the description arrives. Nil for a
+	// fit stored before this was recorded: the posting's own lack of a description
+	// stands in for it then.
+	FitWithoutDescription *bool `json:"-"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

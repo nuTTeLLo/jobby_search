@@ -2,6 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -81,5 +86,27 @@ func TestCheckTrackerURL(t *testing.T) {
 		if err := checkTrackerURL(raw); (err == nil) != ok {
 			t.Errorf("%s: got err=%v, want ok=%v", raw, err, ok)
 		}
+	}
+}
+
+func TestAConflictOnAFitWriteIsItsOwnError(t *testing.T) {
+	var sent map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		json.Unmarshal(body, &sent)
+		w.WriteHeader(http.StatusConflict)
+		w.Write([]byte(`{"success":false,"error":"The posting now has a description; score it from that"}`))
+	}))
+	defer server.Close()
+	client := &trackerClient{baseURL: server.URL, token: "t", http: server.Client()}
+	blind := true
+	err := client.do(context.Background(), http.MethodPut, "/api/discovered-jobs/x/fit",
+		&domain.Fit{Score: 2, WithoutDescription: &blind}, nil)
+	var status *httpStatusError
+	if !errors.As(err, &status) || status.code != http.StatusConflict {
+		t.Fatalf("got %v, want an HTTP 409 httpStatusError", err)
+	}
+	if sent["without_description"] != true {
+		t.Errorf("the flag was not sent: %v", sent)
 	}
 }

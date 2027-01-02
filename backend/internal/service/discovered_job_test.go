@@ -80,6 +80,16 @@ func TestNewFitAssessment(t *testing.T) {
 
 	fields := map[string]interface{}{}
 	fit.addColumns(fields)
+	// A writer that doesn't say how it scored leaves the provenance unknown (NULL).
+	if v, ok := fields["fit_without_description"]; !ok || v != nil {
+		t.Errorf("an unflagged fit should write NULL provenance: %v", fields)
+	}
+	read := false
+	flagged := map[string]interface{}{}
+	newFitAssessment(&domain.Fit{Score: 3, WithoutDescription: &read}, scoredAt).addColumns(flagged)
+	if flagged["fit_without_description"] != false {
+		t.Errorf("a flagged fit's provenance should be written with it: %v", flagged)
+	}
 	if fields["fit_score"] != 4 || fields["fit_scored_at"] != scoredAt {
 		t.Errorf("unexpected update columns: %v", fields)
 	}

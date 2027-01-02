@@ -72,6 +72,9 @@ type fitAssessment struct {
 	flags     domain.StringList
 	model     string
 	scoredAt  time.Time
+	// withoutDescription: whether the posting was scored with no description; nil when
+	// the writer did not say.
+	withoutDescription *bool
 }
 
 // newFitAssessment validates a scraper's fit, returning nil when there is nothing
@@ -89,6 +92,9 @@ func newFitAssessment(in *domain.Fit, scoredAt time.Time) *fitAssessment {
 		flags:     cleanList(in.Flags),
 		model:     in.Model,
 		scoredAt:  scoredAt,
+		// The sweep says so on its writes; an ingest's fit is checked against the
+		// posting it comes with, below.
+		withoutDescription: in.WithoutDescription,
 	}
 }
 
@@ -101,6 +107,7 @@ func (f *fitAssessment) applyTo(job *domain.DiscoveredJob) {
 	job.FitFlags = f.flags
 	job.FitModel = f.model
 	job.FitScoredAt = &scoredAt
+	job.FitWithoutDescription = f.withoutDescription
 }
 
 func (f *fitAssessment) addColumns(fields map[string]interface{}) {
@@ -111,6 +118,11 @@ func (f *fitAssessment) addColumns(fields map[string]interface{}) {
 	fields["fit_flags"] = f.flags
 	fields["fit_model"] = f.model
 	fields["fit_scored_at"] = f.scoredAt
+	if f.withoutDescription != nil {
+		fields["fit_without_description"] = *f.withoutDescription
+	} else {
+		fields["fit_without_description"] = nil
+	}
 }
 
 func cleanList(items []string) domain.StringList {
@@ -200,6 +212,9 @@ func (s *DiscoveredJobService) SetFit(userID, id string, in *domain.Fit) error {
 	}
 	fields := map[string]interface{}{}
 	fit.addColumns(fields)
+	if in.WithoutDescription != nil && *in.WithoutDescription {
+		return s.repo.SetFitWithoutDescription(id, userID, fields)
+	}
 	return s.repo.UpdateFieldsForUser(id, userID, fields)
 }
 
@@ -252,6 +267,9 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 		if in.ExternalID == "" || in.JobTitle == "" {
 			return nil, appErrors.ErrInvalidInput
 		}
+		// Whitespace is no description: the scorer reads it as none, so everything
+		// that decides on one (a complete refresh, a fit's provenance) must too.
+		in.Description = strings.TrimSpace(in.Description)
 
 		applyType := in.ApplyType
 		switch applyType {
@@ -262,6 +280,11 @@ func (s *DiscoveredJobService) Ingest(userID string, input *domain.DiscoveredIng
 		appliedBefore := applied[normalizeCompany(in.CompanyName)]
 
 		fit := newFitAssessment(in.Fit, now)
+		if fit != nil {
+			// An ingest's fit was made from the posting it comes with.
+			blind := in.Description == ""
+			fit.withoutDescription = &blind
+		}
 
 		complete := in.Description != ""
 		refresh := func(prev domain.DiscoveredJob) error {

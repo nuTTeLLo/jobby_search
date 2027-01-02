@@ -16,6 +16,10 @@ type Fit struct {
 	Gaps      []string `json:"gaps"`
 	Flags     []string `json:"flags"`
 	Model     string   `json:"model"`
+	// WithoutDescription, on a fit sweep's write, says whether the posting was scored
+	// with no description: if so, the fit is stored only while the posting still has
+	// none. Nil (a sweep from before the flag) records the fit's provenance as unknown.
+	WithoutDescription *bool `json:"without_description,omitempty"`
 }
 
 // FitCheckInput asks for one posting to be scored. Give a URL and the posting is
