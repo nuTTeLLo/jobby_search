@@ -247,7 +247,8 @@ func run(ctx context.Context, cfg *config, dryRun bool) error {
 				stored++
 			}
 			if err == nil && stored == 0 {
-				continue // every copy was skipped: nothing to report for it today
+				failuresInARow = 0 // it was scored; only the writes were skipped
+				continue           // every copy was skipped: nothing to report for it today
 			}
 		}
 		if err != nil {

@@ -376,7 +376,7 @@ func TestAWhitespaceDescriptionCountsAsNone(t *testing.T) {
 	two := 2
 	scored := time.Now().UTC()
 	job := &domain.DiscoveredJob{UserID: "u", ExternalID: "seek-whitespace-test", JobTitle: "Engineer",
-		Description: " \n\t", DiscoveredAt: time.Now()}
+		Description: " \n\t\u00a0", DiscoveredAt: time.Now()}
 	if err := db.Create(job).Error; err != nil {
 		t.Fatal(err)
 	}

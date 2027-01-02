@@ -66,12 +66,18 @@ func (r *DiscoveredJobRepository) UpdateFieldsForUser(id, userID string, fields 
 	return nil
 }
 
+// blankDescription holds for a description of nothing but whitespace, which the scorer
+// reads as none: the characters Go's strings.TrimSpace removes, as Postgres's
+// [[:space:]] leaves out U+0085, U+00A0 and the other Unicode spaces. Ingest trims
+// descriptions now; older rows may still hold one.
+const blankDescription = "(description ~ '^[[:space:]\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$')"
+
 // SetFitWithoutDescription stores a fit scored with no description, but only while the
 // posting still has none: a refresh that brought one meanwhile has already made it due a
 // fit from its text. ErrConflict then, ErrNotFound if there is no such posting.
 func (r *DiscoveredJobRepository) SetFitWithoutDescription(id, userID string, fields map[string]interface{}) error {
 	result := r.db.Model(&domain.DiscoveredJob{}).
-		Where("id = ? AND user_id = ? AND description ~ '^[[:space:]]*$'", id, userID).Updates(fields)
+		Where("id = ? AND user_id = ? AND "+blankDescription, id, userID).Updates(fields)
 	if result.Error != nil {
 		return fmt.Errorf("store fit without description for %s: %w", id, result.Error)
 	}
@@ -176,8 +182,8 @@ func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time
 		description, _ := fields["description"].(string)
 		// A description of whitespace alone counts as none, as it does to the scorer
 		// (older rows may hold one: ingest trims them now).
-		found := tx.Raw(`SELECT company_name, location, posted_date, description !~ '^[[:space:]]*$' AS has_details,
-				fit_score IS NULL AS unscored, COALESCE(fit_without_description, description ~ '^[[:space:]]*$') AS blind_fit,
+		found := tx.Raw(`SELECT company_name, location, posted_date, NOT `+blankDescription+` AS has_details,
+				fit_score IS NULL AS unscored, COALESCE(fit_without_description, `+blankDescription+`) AS blind_fit,
 				(? <> '' AND description = ?) AS same_details,
 				(refreshed_at IS NULL OR refreshed_at <= ?) AS current
 			FROM discovered_jobs WHERE id = ? FOR UPDATE`, description, description, receivedAt, id).Scan(&row)
