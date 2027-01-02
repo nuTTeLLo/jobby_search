@@ -73,14 +73,14 @@ func (r *DiscoveredJobRepository) SetFitWithoutDescription(id, userID string, fi
 	result := r.db.Model(&domain.DiscoveredJob{}).
 		Where("id = ? AND user_id = ? AND description = ''", id, userID).Updates(fields)
 	if result.Error != nil {
-		return result.Error
+		return fmt.Errorf("store fit without description for %s: %w", id, result.Error)
 	}
 	if result.RowsAffected > 0 {
 		return nil
 	}
 	var count int64
 	if err := r.db.Model(&domain.DiscoveredJob{}).Where("id = ? AND user_id = ?", id, userID).Count(&count).Error; err != nil {
-		return err
+		return fmt.Errorf("look up discovered job %s: %w", id, err)
 	}
 	if count == 0 {
 		return appErrors.ErrNotFound
@@ -141,7 +141,8 @@ var fillableColumns = []string{"description", "posted_date", "location", "compan
 // fitColumns are a fit assessment's columns, filled in together on a posting that has
 // none, or not at all, and only while the posting still has the description the
 // assessment was made from.
-var fitColumns = []string{"fit_score", "fit_summary", "fit_strengths", "fit_gaps", "fit_flags", "fit_model", "fit_scored_at"}
+var fitColumns = []string{"fit_score", "fit_summary", "fit_strengths", "fit_gaps", "fit_flags", "fit_model",
+	"fit_scored_at", "fit_without_description"}
 
 // refreshTarget is what RefreshIfNewer reads of a posting before writing it.
 type refreshTarget struct {
@@ -150,6 +151,7 @@ type refreshTarget struct {
 	PostedDate  string
 	HasDetails  bool
 	Unscored    bool
+	BlindFit    bool
 	SameDetails bool
 	Current     bool
 }
@@ -173,7 +175,8 @@ func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time
 		var row refreshTarget
 		description, _ := fields["description"].(string)
 		found := tx.Raw(`SELECT company_name, location, posted_date, description <> '' AS has_details,
-				fit_score IS NULL AS unscored, (? <> '' AND description = ?) AS same_details,
+				fit_score IS NULL AS unscored, COALESCE(fit_without_description, description = '') AS blind_fit,
+				(? <> '' AND description = ?) AS same_details,
 				(refreshed_at IS NULL OR refreshed_at <= ?) AS current
 			FROM discovered_jobs WHERE id = ? FOR UPDATE`, description, description, receivedAt, id).Scan(&row)
 		if found.Error != nil {
@@ -229,8 +232,13 @@ func (r *DiscoveredJobRepository) RefreshIfNewer(id string, receivedAt time.Time
 // then judges the title alone, and scores no higher than 3) once this refresh brings the
 // posting's first description and no fit of its own: the next fit sweep, which takes
 // unscored postings, then scores it from its text.
+//
+// Only a fit recorded as scored without a description is cleared: a copy of a role with
+// no description of its own can carry a fit scored from another copy's text, which
+// stands. (A fit from before that was recorded counts as blind when the posting has no
+// description.)
 func clearBlindFit(update map[string]interface{}, row refreshTarget) {
-	if row.HasDetails || row.Unscored {
+	if row.HasDetails || row.Unscored || !row.BlindFit {
 		return
 	}
 	if description, _ := update["description"].(string); description == "" {
@@ -246,6 +254,7 @@ func clearBlindFit(update map[string]interface{}, row refreshTarget) {
 	update["fit_flags"] = domain.StringList{}
 	update["fit_model"] = ""
 	update["fit_scored_at"] = nil
+	update["fit_without_description"] = nil
 }
 
 func (r *DiscoveredJobRepository) Dismiss(id, userID string) (*domain.DiscoveredJob, error) {

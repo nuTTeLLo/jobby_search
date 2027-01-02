@@ -306,6 +306,29 @@ func TestAFitScoredWithoutADescriptionIsClearedWhenOneArrives(t *testing.T) {
 		t.Errorf("the refresh's own fit was not stored: %v", row.FitScore)
 	}
 
+	// A copy with no description of its own, carrying a fit scored from another copy's
+	// text, keeps that fit when its own description arrives.
+	fromSibling := newJob("seek-sibling-test", "")
+	no := false
+	db.Model(&domain.DiscoveredJob{}).Where("id = ?", fromSibling.ID).Update("fit_without_description", &no)
+	if _, err := repo.RefreshIfNewer(fromSibling.ID, time.Now(), map[string]interface{}{"description": "full text"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if row := stored(fromSibling); row.FitScore == nil {
+		t.Error("a fit scored from another copy's text was cleared")
+	}
+
+	// One recorded as blind is cleared, as a fit from before the record is above.
+	recorded := newJob("seek-recorded-blind-test", "")
+	yes := true
+	db.Model(&domain.DiscoveredJob{}).Where("id = ?", recorded.ID).Update("fit_without_description", &yes)
+	if _, err := repo.RefreshIfNewer(recorded.ID, time.Now(), map[string]interface{}{"description": "full text"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if row := stored(recorded); row.FitScore != nil || row.FitWithoutDescription != nil {
+		t.Errorf("recorded blind fit kept: %v %v", row.FitScore, row.FitWithoutDescription)
+	}
+
 	// A card-only refresh, still without a description, leaves the blind fit alone.
 	card := newJob("seek-card-test", "")
 	if _, err := repo.RefreshIfNewer(card.ID, time.Now(), map[string]interface{}{"job_title": "Engineer"}, false, nil); err != nil {
@@ -324,7 +347,7 @@ func TestAFitScoredWithoutADescriptionIsStoredOnlyWhileThereIsNone(t *testing.T)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Unscoped().Delete(&domain.DiscoveredJob{}, "id = ?", job.ID) })
-	if err := repo.SetFitWithoutDescription(job.ID, "u", map[string]interface{}{"fit_score": 2}); err != nil {
+	if err := repo.SetFitWithoutDescription(job.ID, "u", map[string]interface{}{"fit_score": 2, "fit_without_description": true}); err != nil {
 		t.Fatalf("still without a description: %v", err)
 	}
 	// The description arrives (clearing the fit), then a late blind write is refused.

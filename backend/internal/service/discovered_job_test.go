@@ -80,6 +80,9 @@ func TestNewFitAssessment(t *testing.T) {
 
 	fields := map[string]interface{}{}
 	fit.addColumns(fields)
+	if fields["fit_without_description"] != false {
+		t.Errorf("a fit's provenance should be written with it: %v", fields)
+	}
 	if fields["fit_score"] != 4 || fields["fit_scored_at"] != scoredAt {
 		t.Errorf("unexpected update columns: %v", fields)
 	}
